@@ -1,4 +1,4 @@
-# Dhow (noqeri-http)
+# Dhow
 
 **HTTP client and server.**
 
