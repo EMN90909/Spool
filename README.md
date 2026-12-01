@@ -1,6 +1,10 @@
-# noqeri-http
+# Dhow ()
 
-Part of the Noqeri project ecosystem.
+**HTTP client and server.**
+
+## Overview
+
+Dhow provides the HTTP building blocks for Noqeri applications, including client-side requests and server-side HTTP handling.
 
 ## License
 
