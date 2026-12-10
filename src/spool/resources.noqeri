@@ -1,0 +1,66 @@
+module spool.resources
+
+// ResourceBudget is the framework-level admission controller. Native host
+// adapters may mirror these counters with atomics or a transactional ledger.
+record ResourceBudget {
+    memory_limit_bytes: u64
+    cpu_limit_ms: u64
+    io_limit: usize
+    memory_used_bytes: u64
+    cpu_used_ms: u64
+    io_used: usize
+    rejected: u64
+}
+
+export function spool_resource_idle_budget_bytes(): u64 { return 15728640 as u64 }
+export function spool_resource_target_budget_bytes(): u64 { return 268435456 as u64 }
+
+export function spool_resource_init(budget: *ResourceBudget, memory_limit_bytes: u64, cpu_limit_ms: u64, io_limit: usize): bool {
+    if budget == null || memory_limit_bytes == 0 as u64 || io_limit == 0 as usize { return false }
+    budget.memory_limit_bytes = memory_limit_bytes
+    budget.cpu_limit_ms = cpu_limit_ms
+    budget.io_limit = io_limit
+    budget.memory_used_bytes = 0 as u64
+    budget.cpu_used_ms = 0 as u64
+    budget.io_used = 0 as usize
+    budget.rejected = 0 as u64
+    return true
+}
+
+export function spool_resource_memory_reserve(budget: *ResourceBudget, bytes: u64): bool {
+    if budget == null || bytes == 0 as u64 || budget.memory_used_bytes > budget.memory_limit_bytes || bytes > budget.memory_limit_bytes - budget.memory_used_bytes {
+        if budget != null { budget.rejected = budget.rejected + 1 as u64 }
+        return false
+    }
+    budget.memory_used_bytes = budget.memory_used_bytes + bytes
+    return true
+}
+
+export function spool_resource_memory_release(budget: *ResourceBudget, bytes: u64): bool {
+    if budget == null || bytes == 0 as u64 || bytes > budget.memory_used_bytes { return false }
+    budget.memory_used_bytes = budget.memory_used_bytes - bytes
+    return true
+}
+
+export function spool_resource_cpu_charge(budget: *ResourceBudget, milliseconds: u64): bool {
+    if budget == null { return false }
+    if budget.cpu_limit_ms != 0 as u64 && (budget.cpu_used_ms > budget.cpu_limit_ms || milliseconds > budget.cpu_limit_ms - budget.cpu_used_ms) {
+        budget.rejected = budget.rejected + 1 as u64
+        return false
+    }
+    budget.cpu_used_ms = budget.cpu_used_ms + milliseconds
+    return true
+}
+
+export function spool_resource_io_charge(budget: *ResourceBudget, operations: usize): bool {
+    if budget == null || operations == 0 as usize || budget.io_used > budget.io_limit || operations > budget.io_limit - budget.io_used {
+        if budget != null { budget.rejected = budget.rejected + 1 as u64 }
+        return false
+    }
+    budget.io_used = budget.io_used + operations
+    return true
+}
+
+export function spool_resource_within_budget(budget: *ResourceBudget): bool {
+    return budget != null && budget.memory_used_bytes <= budget.memory_limit_bytes && (budget.cpu_limit_ms == 0 as u64 || budget.cpu_used_ms <= budget.cpu_limit_ms) && budget.io_used <= budget.io_limit
+}

@@ -5,11 +5,14 @@ function exercise_persisted_schedule_count(): bool {
     let scheduler: Scheduler
     if !spool_scheduler_init(&scheduler, spool_scheduler_capacity()) { return false }
     let index: usize = 0 as usize
+    let record: DurableRecord
     while index < 100000 as usize {
         if !spool_scheduler_schedule(&scheduler) { return false }
+        if !spool_scheduler_start(&scheduler) { return false }
+        if spool_scheduler_append_commit(&scheduler, &record, index as u64 + 1 as u64, 1 as u64) == 0 as u64 { return false }
         index = index + 1 as usize
     }
-    return scheduler.scheduled == 100000 as usize
+    return scheduler.committed == 100000 as u64 && spool_scheduler_durable_count(&scheduler) == 100000 as u64
 }
 
 function exercise_concurrent_io_slots(): bool {
@@ -24,7 +27,7 @@ function exercise_concurrent_io_slots(): bool {
     while pool.active > 0 as usize {
         if !spool_worker_complete(&pool) { return false }
     }
-    return pool.completed == 1000 as u64
+    return pool.completed == 1000 as u64 && pool.queued == 0 as usize
 }
 
 function exercise_event_loop(): bool {
@@ -37,6 +40,7 @@ function exercise_event_loop(): bool {
     event.cancelled = false
     event.fired = false
     if !spool_event_loop_wait(&loop, &event) { return false }
+    if spool_event_loop_tick(&loop, 5 as i64) != 0 as usize { return false }
     if spool_event_loop_tick(&loop, 10 as i64) != 1 as usize { return false }
     return spool_event_loop_take_ready(&loop)
 }

@@ -5,11 +5,13 @@ function check_workflow(): bool {
     if !spool_workflow_init(&workflow, 1 as u64, 7 as u64, 0 as i64, 1000 as u64, 3 as usize, 55 as u64) { return false }
     if !spool_workflow_schedule(&workflow, 0 as i64) { return false }
     if !spool_workflow_start(&workflow, 99 as u64, 0 as i64) { return false }
+    if !spool_workflow_lease_valid(&workflow, 99 as u64, 0 as i64) || !spool_workflow_heartbeat(&workflow, 99 as u64, 1 as i64) { return false }
     if !spool_workflow_reserve_effect(&workflow) { return false }
     if spool_workflow_reserve_effect(&workflow) { return false }
     if !spool_workflow_commit_effect(&workflow, 1 as u64) { return false }
     if !spool_workflow_commit(&workflow) { return false }
-    return spool_workflow_duplicate_effect(&workflow) && workflow.state == spool_state_committed()
+    if spool_workflow_cancel(&workflow) || spool_workflow_duplicate_effect(&workflow) == false { return false }
+    return workflow.state == spool_state_committed()
 }
 
 function check_durability(): bool {
@@ -24,11 +26,14 @@ function check_durability(): bool {
     let workflow: Workflow
     if !spool_workflow_init(&workflow, 10 as u64, 7 as u64, 0 as i64, 1000 as u64, 3 as usize, 77 as u64) { return false }
     if !spool_workflow_start(&workflow, 11 as u64, 0 as i64) { return false }
+    if spool_workflow_lease_valid(&workflow, 11 as u64, 1001 as i64) { return false }
+    if !spool_workflow_heartbeat(&workflow, 11 as u64, 1 as i64) { return false }
     if !spool_workflow_recover(&workflow, 1 as i64) { return false }
     if workflow.state != spool_state_waiting_retry() { return false }
     if !spool_workflow_start(&workflow, 12 as u64, 1 as i64) { return false }
     if !spool_workflow_reserve_effect(&workflow) || !spool_workflow_commit_effect(&workflow, 2 as u64) { return false }
-    return spool_workflow_recover(&workflow, 2 as i64) && workflow.state == spool_state_committed()
+    if spool_workflow_retry(&workflow, -1 as isize, 2 as i64) { return false }
+    return spool_workflow_recover(&workflow, 2 as i64) && workflow.state == spool_state_committed() && spool_workflow_duplicate_effect(&workflow)
 }
 
 function check_security_and_metering(): bool {
@@ -38,10 +43,19 @@ function check_security_and_metering(): bool {
     let retry: RetryPolicy
     if !spool_tenant_policy_init(&policy, 7 as u64) || !spool_permissions_init(&permissions, 7 as u64) { return false }
     if !spool_tenant_matches(&policy, 7 as u64) || spool_tenant_matches(&policy, 8 as u64) { return false }
-    if !spool_permission_allows(&permissions, 7 as u64, 0) || spool_permission_allows(&permissions, 8 as u64, 0) { return false }
+    if spool_permission_allows(&permissions, 7 as u64, 0) || spool_permission_allows(&permissions, 8 as u64, 0) || spool_permission_allows(&permissions, 7 as u64, 1) || spool_permission_allows(&permissions, 7 as u64, 2) || spool_permission_allows(&permissions, 7 as u64, 3) { return false }
+    if !spool_permission_grant(&permissions, 0) || !spool_permission_allows(&permissions, 7 as u64, 0) { return false }
+    if spool_tenant_allows_io(&policy, 8 as u64, 0 as usize) || spool_tenant_allows_io(&policy, 7 as u64, policy.max_io) { return false }
+    if policy.allow_http || policy.allow_mcp || policy.allow_postgres { return false }
+    if !spool_tenant_enable_http(&policy) || !spool_tenant_enable_mcp(&policy) || !spool_tenant_enable_postgres(&policy) { return false }
     if !spool_meter_init(&meter, 100 as u64) { return false }
     if !spool_meter_reserve(&meter, 40 as u64) || !spool_meter_commit(&meter, 40 as u64) { return false }
     if spool_meter_reserve(&meter, 70 as u64) || !spool_meter_accurate(&meter) { return false }
+    let resources: ResourceBudget
+    if !spool_resource_init(&resources, 100 as u64, 50 as u64, 4 as usize) { return false }
+    if !spool_resource_memory_reserve(&resources, 80 as u64) || spool_resource_memory_reserve(&resources, 30 as u64) { return false }
+    if !spool_resource_cpu_charge(&resources, 50 as u64) || spool_resource_cpu_charge(&resources, 1 as u64) { return false }
+    if !spool_resource_io_charge(&resources, 4 as usize) || spool_resource_io_charge(&resources, 1 as usize) || !spool_resource_within_budget(&resources) { return false }
     if !spool_retry_init(&retry, 4 as usize, 10 as u64, 100 as u64) { return false }
     return spool_retry_allowed(&retry, 1 as usize, -1 as isize) && spool_retry_delay_ms(&retry, 3 as usize) == 40 as u64
 }
@@ -50,7 +64,13 @@ function check_limits(): bool {
     let engine: SpoolEngine
     if !spool_engine_init(&engine, 1000 as usize, 1000000000 as u64) { return false }
     if !spool_engine_ready(&engine) { return false }
-    return spool_scheduler_capacity() >= 100000 as usize && spool_scheduler_io_target() >= 1000 as usize && spool_sustained_test_hours() == 72 as usize
+    if !spool_engine_reserve_memory(&engine, 1024 as u64) || !spool_engine_charge_cpu(&engine, 5 as u64) || !spool_engine_charge_io(&engine, 1 as usize) { return false }
+    if !spool_engine_usage_ok(&engine) || !spool_engine_release_memory(&engine, 1024 as u64) { return false }
+    let pool: WorkerPool
+    if !spool_worker_pool_init(&pool, 2 as usize) { return false }
+    if !spool_worker_enqueue(&pool) || !spool_worker_enqueue(&pool) || !spool_worker_dequeue(&pool) { return false }
+    if !spool_worker_enqueue(&pool) { return false }
+    return spool_scheduler_capacity() >= 100000 as usize && spool_scheduler_io_target() >= 1000 as usize && spool_sustained_test_hours() == 72 as usize && pool.queued == 2 as usize
 }
 
 if check_workflow() && check_durability() && check_security_and_metering() && check_limits() {

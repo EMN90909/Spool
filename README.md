@@ -21,7 +21,10 @@ not an internal compiler feature.
 
 ## Status
 
-The repository contains the first pure-Noqeri API and qualification harness.
+The repository contains a pure-Noqeri API, explicit admission controls and a
+qualification harness. The engine-level resource budget tracks memory bytes,
+CPU milliseconds and I/O operations, rejects over-budget work, and exposes
+the same counters for native atomic or transactional adapters.
 The GitHub Actions workflow is the authority for measured qualification. The
 memory, 72-hour, PostgreSQL and external MCP gates are not claimed as passed
 until their corresponding workflow jobs produce artifacts. The scale harness
@@ -36,7 +39,7 @@ file-backed adapter is configured.
 | Idle engine RSS | < 15 MB | CI RSS probe |
 | Persisted schedules | >= 100,000 | durable-index benchmark |
 | Concurrent I/O workflows | 1,000 | bounded worker benchmark |
-| Engine RSS at target concurrency | < 256 MB | CI RSS probe |
+| Engine RSS at target concurrency | < 256 MB | CI scale-process RSS gate |
 | Sustained execution | 72 hours | manual `workflow_dispatch` long-run gate |
 | Crash recovery | zero lost committed jobs | commit/replay test |
 | Duplicate side effects | rejected where supported | effect-key state machine test |
@@ -44,6 +47,10 @@ file-backed adapter is configured.
 | Usage metering | atomic/accurate adapter contract | ledger invariant tests |
 | PostgreSQL | TLS + pooling | secret-backed integration job |
 | MCP | interoperability | protocol contract job |
+
+The in-process resource budget is a policy guard, not a substitute for an OS
+RSS measurement. CI therefore fails the scale-process upper bound at 256 MB,
+while the idle <15 MB target remains pending a standalone native engine probe.
 
 ## License
 

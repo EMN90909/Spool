@@ -8,11 +8,13 @@ import "./spool/tenant.noqeri"
 import "./spool/meter.noqeri"
 import "./spool/transports.noqeri"
 import "./spool/event_loop.noqeri"
+import "./spool/resources.noqeri"
 
 record SpoolEngine {
     scheduler: Scheduler
     workers: WorkerPool
     meter: UsageMeter
+    resources: ResourceBudget
     loop: EventLoop
     http: HttpBinding
     postgres: PostgresBinding
@@ -24,6 +26,7 @@ export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quo
     if !spool_scheduler_init(&engine.scheduler, spool_scheduler_capacity()) { return false }
     if !spool_worker_pool_init(&engine.workers, worker_count) { return false }
     if !spool_meter_init(&engine.meter, quota) { return false }
+    if !spool_resource_init(&engine.resources, spool_resource_target_budget_bytes(), 0 as u64, spool_scheduler_io_target()) { return false }
     if !spool_event_loop_init(&engine.loop, 0 as i64) { return false }
     if !spool_http_init(&engine.http) { return false }
     if !spool_postgres_init(&engine.postgres, 16 as usize) { return false }
@@ -32,7 +35,27 @@ export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quo
 }
 
 export function spool_engine_ready(engine: *SpoolEngine): bool {
-    return engine != null && !engine.loop.stopped && spool_postgres_valid(&engine.postgres) && spool_http_valid(&engine.http) && spool_mcp_valid(&engine.mcp) && spool_meter_accurate(&engine.meter)
+    return engine != null && !engine.loop.stopped && spool_resource_within_budget(&engine.resources) && spool_postgres_valid(&engine.postgres) && spool_http_valid(&engine.http) && spool_mcp_valid(&engine.mcp) && spool_meter_accurate(&engine.meter)
+}
+
+export function spool_engine_reserve_memory(engine: *SpoolEngine, bytes: u64): bool {
+    return engine != null && spool_resource_memory_reserve(&engine.resources, bytes)
+}
+
+export function spool_engine_release_memory(engine: *SpoolEngine, bytes: u64): bool {
+    return engine != null && spool_resource_memory_release(&engine.resources, bytes)
+}
+
+export function spool_engine_charge_cpu(engine: *SpoolEngine, milliseconds: u64): bool {
+    return engine != null && spool_resource_cpu_charge(&engine.resources, milliseconds)
+}
+
+export function spool_engine_charge_io(engine: *SpoolEngine, operations: usize): bool {
+    return engine != null && spool_resource_io_charge(&engine.resources, operations)
+}
+
+export function spool_engine_usage_ok(engine: *SpoolEngine): bool {
+    return engine != null && spool_resource_within_budget(&engine.resources)
 }
 
 export function spool_idle_memory_target_mb(): usize { return 15 as usize }

@@ -62,9 +62,14 @@ jobs:
           /usr/bin/time -v ./noqeri/build/noqeri run benchmarks/scale.noqeri 2>rss.txt | tee spool-output.txt
           rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/ /,"",$2); print $2}' rss.txt)
           test -n "$rss_kb"
+          # This is the scale-process upper bound. It is intentionally a hard
+          # gate for the 256 MB target; idle RSS needs a native engine binary,
+          # not the compiler process used by this source qualification job.
+          test "$rss_kb" -lt 262144
           echo "observed_max_rss_kb=$rss_kb" | tee qualification.env
           echo "idle_target_kb=15360" | tee -a qualification.env
           echo "target_concurrency_kb=262144" | tee -a qualification.env
+          echo "resource_measurement=scale_process_upper_bound" | tee -a qualification.env
       - uses: actions/upload-artifact@v4
         with:
           name: spool-memory-qualification

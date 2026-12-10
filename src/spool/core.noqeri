@@ -13,6 +13,7 @@ record Workflow {
     max_attempts: usize
     retry_at_ms: i64
     lease_token: u64
+    lease_expires_at_ms: i64
     effect_key: u64
     effect_state: int
     commit_sequence: u64
@@ -53,7 +54,7 @@ export function spool_can_transition(current: int, next: int): bool {
 }
 
 export function spool_workflow_init(workflow: *Workflow, id: u64, tenant_id: u64, due_at_ms: i64, timeout_ms: u64, max_attempts: usize, effect_key: u64): bool {
-    if workflow == null || id == 0 as u64 || tenant_id == 0 as u64 || effect_key == 0 as u64 { return false }
+    if workflow == null || id == 0 as u64 || tenant_id == 0 as u64 || effect_key == 0 as u64 || max_attempts == 0 as usize { return false }
     workflow.id = id
     workflow.tenant_id = tenant_id
     workflow.state = spool_state_accepted()
@@ -63,6 +64,7 @@ export function spool_workflow_init(workflow: *Workflow, id: u64, tenant_id: u64
     workflow.max_attempts = max_attempts
     workflow.retry_at_ms = due_at_ms
     workflow.lease_token = 0 as u64
+    workflow.lease_expires_at_ms = 0 as i64
     workflow.effect_key = effect_key
     workflow.effect_state = spool_effect_none()
     workflow.commit_sequence = 0 as u64
@@ -83,6 +85,7 @@ export function spool_workflow_start(workflow: *Workflow, lease_token: u64, now_
     if workflow.state != spool_state_scheduled() && workflow.state != spool_state_accepted() && workflow.state != spool_state_waiting_retry() { return false }
     if now_ms < workflow.retry_at_ms { return false }
     workflow.lease_token = lease_token
+    workflow.lease_expires_at_ms = now_ms + workflow.timeout_ms as i64
     workflow.attempts = workflow.attempts + 1 as usize
     workflow.state = spool_state_running()
     return true
@@ -92,6 +95,16 @@ export function spool_workflow_reserve_effect(workflow: *Workflow): bool {
     if workflow == null || workflow.state != spool_state_running() { return false }
     if workflow.effect_state != spool_effect_none() { return false }
     workflow.effect_state = spool_effect_reserved()
+    return true
+}
+
+export function spool_workflow_lease_valid(workflow: *Workflow, lease_token: u64, now_ms: i64): bool {
+    return workflow != null && workflow.state == spool_state_running() && workflow.lease_token == lease_token && workflow.lease_expires_at_ms >= now_ms
+}
+
+export function spool_workflow_heartbeat(workflow: *Workflow, lease_token: u64, now_ms: i64): bool {
+    if !spool_workflow_lease_valid(workflow, lease_token, now_ms) { return false }
+    workflow.lease_expires_at_ms = now_ms + workflow.timeout_ms as i64
     return true
 }
 
@@ -108,29 +121,38 @@ export function spool_workflow_commit(workflow: *Workflow): bool {
     if workflow.effect_state != spool_effect_committed() || workflow.commit_sequence == 0 as u64 { return false }
     workflow.state = spool_state_committed()
     workflow.lease_token = 0 as u64
+    workflow.lease_expires_at_ms = 0 as i64
+    // Keep the committed marker after the workflow becomes terminal. This is
+    // the durable idempotency record used to reject a second side effect.
     return true
 }
 
 export function spool_workflow_retry(workflow: *Workflow, error_code: isize, retry_at_ms: i64): bool {
-    if workflow == null || workflow.state != spool_state_running() { return false }
+    if workflow == null || workflow.state != spool_state_running() || workflow.effect_state == spool_effect_committed() { return false }
     workflow.last_error = error_code
     workflow.retry_at_ms = retry_at_ms
     workflow.lease_token = 0 as u64
+    workflow.lease_expires_at_ms = 0 as i64
+    workflow.effect_state = spool_effect_none()
     if workflow.attempts >= workflow.max_attempts { workflow.state = spool_state_failed() } else { workflow.state = spool_state_waiting_retry() }
     return true
 }
 
 export function spool_workflow_cancel(workflow: *Workflow): bool {
-    if workflow == null || !spool_can_transition(workflow.state, spool_state_cancelled()) { return false }
+    if workflow == null || workflow.effect_state == spool_effect_committed() || !spool_can_transition(workflow.state, spool_state_cancelled()) { return false }
     workflow.state = spool_state_cancelled()
     workflow.lease_token = 0 as u64
+    workflow.lease_expires_at_ms = 0 as i64
+    workflow.effect_state = spool_effect_none()
     return true
 }
 
 export function spool_workflow_timeout(workflow: *Workflow): bool {
-    if workflow == null || workflow.state != spool_state_running() { return false }
+    if workflow == null || workflow.state != spool_state_running() || workflow.effect_state == spool_effect_committed() { return false }
     workflow.state = spool_state_timed_out()
     workflow.lease_token = 0 as u64
+    workflow.lease_expires_at_ms = 0 as i64
+    workflow.effect_state = spool_effect_none()
     return true
 }
 
@@ -138,6 +160,8 @@ export function spool_workflow_recover(workflow: *Workflow, retry_at_ms: i64): b
     if workflow == null || workflow.state != spool_state_running() { return false }
     if workflow.effect_state == spool_effect_committed() { return spool_workflow_commit(workflow) }
     workflow.lease_token = 0 as u64
+    workflow.lease_expires_at_ms = 0 as i64
+    workflow.effect_state = spool_effect_none()
     workflow.retry_at_ms = retry_at_ms
     if workflow.attempts >= workflow.max_attempts { workflow.state = spool_state_failed() } else { workflow.state = spool_state_waiting_retry() }
     return true

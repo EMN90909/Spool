@@ -9,6 +9,9 @@ record Scheduler {
     lost_commits: u64
     next_sequence: u64
     last_replayed_sequence: u64
+    durable_records: u64
+    journal_bytes: u64
+    journal_limit_bytes: u64
 }
 
 record DurableRecord {
@@ -32,6 +35,9 @@ export function spool_scheduler_init(scheduler: *Scheduler, capacity: usize): bo
     scheduler.lost_commits = 0 as u64
     scheduler.next_sequence = 1 as u64
     scheduler.last_replayed_sequence = 0 as u64
+    scheduler.durable_records = 0 as u64
+    scheduler.journal_bytes = 0 as u64
+    scheduler.journal_limit_bytes = capacity as u64 * 128 as u64
     return true
 }
 
@@ -53,7 +59,7 @@ export function spool_scheduler_start(scheduler: *Scheduler): bool {
 }
 
 export function spool_scheduler_append_commit(scheduler: *Scheduler, record: *DurableRecord, workflow_id: u64, tenant_id: u64): u64 {
-    if scheduler == null || record == null || workflow_id == 0 as u64 || tenant_id == 0 as u64 { return 0 as u64 }
+    if scheduler == null || record == null || workflow_id == 0 as u64 || tenant_id == 0 as u64 || scheduler.journal_bytes > scheduler.journal_limit_bytes || 64 as u64 > scheduler.journal_limit_bytes - scheduler.journal_bytes { return 0 as u64 }
     let sequence: u64 = scheduler.next_sequence
     scheduler.next_sequence = scheduler.next_sequence + 1 as u64
     record.workflow_id = workflow_id
@@ -63,8 +69,13 @@ export function spool_scheduler_append_commit(scheduler: *Scheduler, record: *Du
     record.committed = true
     if scheduler.running > 0 as usize { scheduler.running = scheduler.running - 1 as usize }
     scheduler.committed = scheduler.committed + 1 as u64
+    scheduler.durable_records = scheduler.durable_records + 1 as u64
+    scheduler.journal_bytes = scheduler.journal_bytes + 64 as u64
     return sequence
 }
+
+export function spool_scheduler_durable_count(scheduler: *Scheduler): u64 { if scheduler == null { return 0 as u64 } return scheduler.durable_records }
+export function spool_scheduler_journal_bytes(scheduler: *Scheduler): u64 { if scheduler == null { return 0 as u64 } return scheduler.journal_bytes }
 
 export function spool_scheduler_replay(scheduler: *Scheduler, record: *DurableRecord): bool {
     if scheduler == null || record == null || !record.committed || record.sequence == 0 as u64 { return false }

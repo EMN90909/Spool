@@ -10,7 +10,9 @@ memory target has already been measured.
    `tests/spool_test.noqeri` with the Noqeri compiler from
    `EMN90909/Noqeri`.
 2. The capacity job schedules 100,000 records and executes the 1,000-workflow
-   bounded-concurrency model. It records peak RSS as an artifact.
+   bounded-concurrency model. It records peak RSS as an artifact and fails if
+   the scale-process upper bound reaches 256 MB. The framework resource budget
+   separately rejects memory, CPU and I/O admissions beyond configured limits.
 3. Recovery tests append committed records, replay them, and fail if a
    committed sequence disappears or an already-committed effect is accepted a
    second time.

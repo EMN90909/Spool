@@ -23,7 +23,7 @@ export function spool_meter_init(meter: *UsageMeter, quota: u64): bool {
 // policy identical in local, checked and distributed execution.
 export function spool_meter_reserve(meter: *UsageMeter, units: u64): bool {
     if meter == null || units == 0 as u64 { return false }
-    if units > meter.quota - meter.committed - meter.reserved { meter.rejected = meter.rejected + 1 as u64; return false }
+    if meter.committed > meter.quota || meter.reserved > meter.quota - meter.committed || units > meter.quota - meter.committed - meter.reserved { meter.rejected = meter.rejected + 1 as u64; return false }
     meter.reserved = meter.reserved + units
     return true
 }

@@ -7,6 +7,9 @@ record WorkerPool {
     completed: u64
     failed: u64
     cancelled: u64
+    queued: usize
+    queue_limit: usize
+    rejected: u64
 }
 
 export function spool_worker_pool_init(pool: *WorkerPool, max_workers: usize): bool {
@@ -17,7 +20,22 @@ export function spool_worker_pool_init(pool: *WorkerPool, max_workers: usize): b
     pool.completed = 0 as u64
     pool.failed = 0 as u64
     pool.cancelled = 0 as u64
+    pool.queued = 0 as usize
+    pool.queue_limit = max_workers * 4 as usize
+    pool.rejected = 0 as u64
     return true
+}
+
+export function spool_worker_enqueue(pool: *WorkerPool): bool {
+    if pool == null || pool.queued >= pool.queue_limit { if pool != null { pool.rejected = pool.rejected + 1 as u64 } return false }
+    pool.queued = pool.queued + 1 as usize
+    return true
+}
+
+export function spool_worker_dequeue(pool: *WorkerPool): bool {
+    if pool == null || pool.queued == 0 as usize || pool.active >= pool.max_workers { return false }
+    pool.queued = pool.queued - 1 as usize
+    return spool_worker_acquire(pool)
 }
 
 export function spool_worker_acquire(pool: *WorkerPool): bool {

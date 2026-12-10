@@ -24,21 +24,34 @@ export function spool_tenant_policy_init(policy: *TenantPolicy, tenant_id: u64):
     policy.max_scheduled = 100000 as usize
     policy.max_io = 1000 as usize
     policy.max_metered_units = 1000000000 as u64
-    policy.allow_http = true
-    policy.allow_mcp = true
-    policy.allow_postgres = true
+    policy.allow_http = false
+    policy.allow_mcp = false
+    policy.allow_postgres = false
     return true
 }
 
 export function spool_permissions_init(permissions: *PermissionSet, tenant_id: u64): bool {
     if permissions == null || tenant_id == 0 as u64 { return false }
     permissions.tenant_id = tenant_id
-    permissions.can_schedule = true
-    permissions.can_execute = true
-    permissions.can_cancel = true
-    permissions.can_read_usage = true
+    permissions.can_schedule = false
+    permissions.can_execute = false
+    permissions.can_cancel = false
+    permissions.can_read_usage = false
     return true
 }
+
+export function spool_permission_grant(permissions: *PermissionSet, operation: int): bool {
+    if permissions == null { return false }
+    if operation == 0 { permissions.can_schedule = true; return true }
+    if operation == 1 { permissions.can_execute = true; return true }
+    if operation == 2 { permissions.can_cancel = true; return true }
+    if operation == 3 { permissions.can_read_usage = true; return true }
+    return false
+}
+
+export function spool_tenant_enable_http(policy: *TenantPolicy): bool { if policy == null { return false } policy.allow_http = true; return true }
+export function spool_tenant_enable_mcp(policy: *TenantPolicy): bool { if policy == null { return false } policy.allow_mcp = true; return true }
+export function spool_tenant_enable_postgres(policy: *TenantPolicy): bool { if policy == null { return false } policy.allow_postgres = true; return true }
 
 export function spool_tenant_matches(policy: *TenantPolicy, tenant_id: u64): bool {
     return policy != null && policy.tenant_id == tenant_id && tenant_id != 0 as u64
