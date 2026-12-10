@@ -1,0 +1,69 @@
+module spool.transports
+
+record HttpBinding {
+    max_body_bytes: usize
+    request_timeout_ms: u64
+    tls_required: bool
+    enabled: bool
+}
+
+record PostgresBinding {
+    pool_size: usize
+    connect_timeout_ms: u64
+    tls_required: bool
+    verify_server_certificate: bool
+    pooling_enabled: bool
+}
+
+record McpBinding {
+    protocol_version: int
+    max_request_bytes: usize
+    streamable_http: bool
+    stdio: bool
+    enabled: bool
+}
+
+export function spool_http_init(binding: *HttpBinding): bool {
+    if binding == null { return false }
+    binding.max_body_bytes = 1048576 as usize
+    binding.request_timeout_ms = 30000 as u64
+    binding.tls_required = true
+    binding.enabled = true
+    return true
+}
+
+export function spool_http_valid(binding: *HttpBinding): bool {
+    return binding != null && binding.enabled && binding.max_body_bytes > 0 as usize && binding.request_timeout_ms > 0 as u64 && binding.tls_required
+}
+
+export function spool_postgres_init(binding: *PostgresBinding, pool_size: usize): bool {
+    if binding == null || pool_size == 0 as usize { return false }
+    binding.pool_size = pool_size
+    binding.connect_timeout_ms = 5000 as u64
+    binding.tls_required = true
+    binding.verify_server_certificate = true
+    binding.pooling_enabled = true
+    return true
+}
+
+export function spool_postgres_valid(binding: *PostgresBinding): bool {
+    return binding != null && binding.pool_size > 0 as usize && binding.connect_timeout_ms > 0 as u64 && binding.tls_required && binding.verify_server_certificate && binding.pooling_enabled
+}
+
+export function spool_mcp_init(binding: *McpBinding): bool {
+    if binding == null { return false }
+    binding.protocol_version = 20250618
+    binding.max_request_bytes = 1048576 as usize
+    binding.streamable_http = true
+    binding.stdio = true
+    binding.enabled = true
+    return true
+}
+
+export function spool_mcp_valid(binding: *McpBinding): bool {
+    return binding != null && binding.enabled && binding.protocol_version == 20250618 && binding.max_request_bytes > 0 as usize && binding.streamable_http && binding.stdio
+}
+
+export function spool_permission_denied(): isize { return -1001 as isize }
+export function spool_timeout_error(): isize { return -1002 as isize }
+export function spool_duplicate_effect_error(): isize { return -1003 as isize }

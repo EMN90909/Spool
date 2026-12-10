@@ -1,0 +1,86 @@
+module spool.scheduler
+
+record Scheduler {
+    capacity: usize
+    scheduled: usize
+    running: usize
+    committed: u64
+    recovered: u64
+    lost_commits: u64
+    next_sequence: u64
+    last_replayed_sequence: u64
+}
+
+record DurableRecord {
+    workflow_id: u64
+    tenant_id: u64
+    sequence: u64
+    record_kind: int
+    committed: bool
+}
+
+export function spool_scheduler_capacity(): usize { return 100000 as usize }
+export function spool_scheduler_io_target(): usize { return 1000 as usize }
+
+export function spool_scheduler_init(scheduler: *Scheduler, capacity: usize): bool {
+    if scheduler == null || capacity == 0 as usize { return false }
+    scheduler.capacity = capacity
+    scheduler.scheduled = 0 as usize
+    scheduler.running = 0 as usize
+    scheduler.committed = 0 as u64
+    scheduler.recovered = 0 as u64
+    scheduler.lost_commits = 0 as u64
+    scheduler.next_sequence = 1 as u64
+    scheduler.last_replayed_sequence = 0 as u64
+    return true
+}
+
+export function spool_scheduler_can_accept(scheduler: *Scheduler): bool {
+    return scheduler != null && scheduler.scheduled < scheduler.capacity
+}
+
+export function spool_scheduler_schedule(scheduler: *Scheduler): bool {
+    if !spool_scheduler_can_accept(scheduler) { return false }
+    scheduler.scheduled = scheduler.scheduled + 1 as usize
+    return true
+}
+
+export function spool_scheduler_start(scheduler: *Scheduler): bool {
+    if scheduler == null || scheduler.scheduled == 0 as usize { return false }
+    scheduler.scheduled = scheduler.scheduled - 1 as usize
+    scheduler.running = scheduler.running + 1 as usize
+    return true
+}
+
+export function spool_scheduler_append_commit(scheduler: *Scheduler, record: *DurableRecord, workflow_id: u64, tenant_id: u64): u64 {
+    if scheduler == null || record == null || workflow_id == 0 as u64 || tenant_id == 0 as u64 { return 0 as u64 }
+    let sequence: u64 = scheduler.next_sequence
+    scheduler.next_sequence = scheduler.next_sequence + 1 as u64
+    record.workflow_id = workflow_id
+    record.tenant_id = tenant_id
+    record.sequence = sequence
+    record.record_kind = 1
+    record.committed = true
+    if scheduler.running > 0 as usize { scheduler.running = scheduler.running - 1 as usize }
+    scheduler.committed = scheduler.committed + 1 as u64
+    return sequence
+}
+
+export function spool_scheduler_replay(scheduler: *Scheduler, record: *DurableRecord): bool {
+    if scheduler == null || record == null || !record.committed || record.sequence == 0 as u64 { return false }
+    if record.sequence <= scheduler.last_replayed_sequence { return false }
+    scheduler.last_replayed_sequence = record.sequence
+    scheduler.recovered = scheduler.recovered + 1 as u64
+    return true
+}
+
+export function spool_scheduler_recover_running(scheduler: *Scheduler, count: usize): bool {
+    if scheduler == null || count > scheduler.running { return false }
+    scheduler.running = scheduler.running - count
+    scheduler.recovered = scheduler.recovered + count as u64
+    return true
+}
+
+export function spool_scheduler_has_lost_commits(scheduler: *Scheduler): bool {
+    return scheduler != null && scheduler.lost_commits != 0 as u64
+}

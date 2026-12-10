@@ -1,0 +1,49 @@
+module spool.worker
+
+record WorkerPool {
+    max_workers: usize
+    active: usize
+    peak_active: usize
+    completed: u64
+    failed: u64
+    cancelled: u64
+}
+
+export function spool_worker_pool_init(pool: *WorkerPool, max_workers: usize): bool {
+    if pool == null || max_workers == 0 as usize { return false }
+    pool.max_workers = max_workers
+    pool.active = 0 as usize
+    pool.peak_active = 0 as usize
+    pool.completed = 0 as u64
+    pool.failed = 0 as u64
+    pool.cancelled = 0 as u64
+    return true
+}
+
+export function spool_worker_acquire(pool: *WorkerPool): bool {
+    if pool == null || pool.active >= pool.max_workers { return false }
+    pool.active = pool.active + 1 as usize
+    if pool.active > pool.peak_active { pool.peak_active = pool.active }
+    return true
+}
+
+export function spool_worker_complete(pool: *WorkerPool): bool {
+    if pool == null || pool.active == 0 as usize { return false }
+    pool.active = pool.active - 1 as usize
+    pool.completed = pool.completed + 1 as u64
+    return true
+}
+
+export function spool_worker_fail(pool: *WorkerPool): bool {
+    if pool == null || pool.active == 0 as usize { return false }
+    pool.active = pool.active - 1 as usize
+    pool.failed = pool.failed + 1 as u64
+    return true
+}
+
+export function spool_worker_cancel(pool: *WorkerPool): bool {
+    if pool == null || pool.active == 0 as usize { return false }
+    pool.active = pool.active - 1 as usize
+    pool.cancelled = pool.cancelled + 1 as u64
+    return true
+}

@@ -1,0 +1,34 @@
+module spool.retry
+
+record RetryPolicy {
+    max_attempts: usize
+    base_delay_ms: u64
+    max_delay_ms: u64
+    retryable_errors: int
+}
+
+export function spool_retry_init(policy: *RetryPolicy, max_attempts: usize, base_delay_ms: u64, max_delay_ms: u64): bool {
+    if policy == null || max_attempts == 0 as usize || base_delay_ms == 0 as u64 || max_delay_ms < base_delay_ms { return false }
+    policy.max_attempts = max_attempts
+    policy.base_delay_ms = base_delay_ms
+    policy.max_delay_ms = max_delay_ms
+    policy.retryable_errors = 1
+    return true
+}
+
+export function spool_retry_allowed(policy: *RetryPolicy, attempt: usize, error_code: isize): bool {
+    return policy != null && error_code != 0 as isize && policy.retryable_errors != 0 && attempt < policy.max_attempts
+}
+
+export function spool_retry_delay_ms(policy: *RetryPolicy, attempt: usize): u64 {
+    if policy == null || attempt == 0 as usize { return 0 as u64 }
+    let delay: u64 = policy.base_delay_ms
+    let index: usize = 1 as usize
+    while index < attempt {
+        if delay >= policy.max_delay_ms / 2 as u64 { return policy.max_delay_ms }
+        delay = delay * 2 as u64
+        index = index + 1 as usize
+    }
+    if delay > policy.max_delay_ms { return policy.max_delay_ms }
+    return delay
+}

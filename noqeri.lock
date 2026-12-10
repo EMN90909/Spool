@@ -1,0 +1,3 @@
+# Spool intentionally has no external package dependency in v0.1.0.
+# The framework is pure Noqeri and uses only Noqeri standard/runtime APIs.
+format = 1

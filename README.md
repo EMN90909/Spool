@@ -1,14 +1,48 @@
-# Dhow
+# Spool
 
-**HTTP client and server.**
+Spool is Noqeri's durable automation and time-dependent workflow framework.
+It is pure Noqeri at the framework layer. No C++, Node.js, hidden daemon, or
+process-local callback is required to describe a workflow.
 
-## Overview
+Spool provides explicit building blocks for:
 
-Dhow provides the HTTP building blocks for Noqeri applications, including client-side requests and server-side HTTP handling.
+- scheduled and persisted workflow state;
+- asynchronous event-loop integration through Noqeri's event, future, clock,
+  async-socket, HTTP and worker primitives;
+- retries, timeouts, cancellation, leases and crash recovery;
+- idempotency/effect reservation so duplicate side effects are rejected where
+  the integration can provide a durable commit boundary;
+- tenant permissions and resource usage metering;
+- PostgreSQL/TLS/pooling and MCP transport bindings.
+
+The low-level host adapters remain in the Noqeri repository. Spool owns the
+workflow policy and state machine so automation is a supported Noqeri library,
+not an internal compiler feature.
+
+## Status
+
+The repository contains the first pure-Noqeri API and qualification harness.
+The GitHub Actions workflow is the authority for measured qualification. The
+memory, 72-hour, PostgreSQL and external MCP gates are not claimed as passed
+until their corresponding workflow jobs produce artifacts.
+
+## Targets
+
+| Gate | Target | Implementation/measurement |
+| --- | ---: | --- |
+| Idle engine RSS | < 15 MB | CI RSS probe |
+| Persisted schedules | >= 100,000 | durable-index benchmark |
+| Concurrent I/O workflows | 1,000 | bounded worker benchmark |
+| Engine RSS at target concurrency | < 256 MB | CI RSS probe |
+| Sustained execution | 72 hours | manual `workflow_dispatch` long-run gate |
+| Crash recovery | zero lost committed jobs | commit/replay test |
+| Duplicate side effects | rejected where supported | effect-key state machine test |
+| Tenant isolation | all policy tests | negative authorization tests |
+| Usage metering | atomic/accurate adapter contract | ledger invariant tests |
+| PostgreSQL | TLS + pooling | secret-backed integration job |
+| MCP | interoperability | protocol contract job |
 
 ## License
 
-Licensed under either of:
-
-- [MIT License](LICENSE-MIT)
-- [Apache License 2.0](LICENSE-APACHE)
+Spool is available under either the MIT License or Apache License 2.0. See
+`LICENSE-MIT` and `LICENSE-APACHE`.

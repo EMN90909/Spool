@@ -1,0 +1,37 @@
+import "../src/spool.noqeri"
+
+function check_workflow(): bool {
+    let workflow: Workflow
+    if !spool_workflow_init(&workflow, 1 as u64, 7 as u64, 0 as i64, 1000 as u64, 3 as usize, 55 as u64) { return false }
+    if !spool_workflow_schedule(&workflow, 0 as i64) { return false }
+    if !spool_workflow_start(&workflow, 99 as u64, 0 as i64) { return false }
+    if !spool_workflow_reserve_effect(&workflow) { return false }
+    if spool_workflow_reserve_effect(&workflow) { return false }
+    if !spool_workflow_commit_effect(&workflow, 1 as u64) { return false }
+    if !spool_workflow_commit(&workflow) { return false }
+    return spool_workflow_duplicate_effect(&workflow) && workflow.state == spool_state_committed()
+}
+
+function check_durability(): bool {
+    let scheduler: Scheduler
+    let record: DurableRecord
+    if !spool_scheduler_init(&scheduler, 100000 as usize) { return false }
+    if !spool_scheduler_schedule(&scheduler) { return false }
+    if !spool_scheduler_start(&scheduler) { return false }
+    let sequence: u64 = spool_scheduler_append_commit(&scheduler, &record, 9 as u64, 7 as u64)
+    if sequence == 0 as u64 { return false }
+    return spool_scheduler_replay(&scheduler, &record) && !spool_scheduler_has_lost_commits(&scheduler)
+}
+
+function check_limits(): bool {
+    let engine: SpoolEngine
+    if !spool_engine_init(&engine, 1000 as usize, 1000000000 as u64) { return false }
+    if !spool_engine_ready(&engine) { return false }
+    return spool_scheduler_capacity() >= 100000 as usize && spool_scheduler_io_target() >= 1000 as usize && spool_sustained_test_hours() == 72 as usize
+}
+
+if check_workflow() && check_durability() && check_limits() {
+    print("SPOOL_UNIT_PASS")
+} else {
+    print("SPOOL_UNIT_FAIL")
+}

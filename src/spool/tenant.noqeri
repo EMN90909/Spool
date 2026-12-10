@@ -1,0 +1,58 @@
+module spool.tenant
+
+record TenantPolicy {
+    tenant_id: u64
+    max_scheduled: usize
+    max_io: usize
+    max_metered_units: u64
+    allow_http: bool
+    allow_mcp: bool
+    allow_postgres: bool
+}
+
+record PermissionSet {
+    tenant_id: u64
+    can_schedule: bool
+    can_execute: bool
+    can_cancel: bool
+    can_read_usage: bool
+}
+
+export function spool_tenant_policy_init(policy: *TenantPolicy, tenant_id: u64): bool {
+    if policy == null || tenant_id == 0 as u64 { return false }
+    policy.tenant_id = tenant_id
+    policy.max_scheduled = 100000 as usize
+    policy.max_io = 1000 as usize
+    policy.max_metered_units = 1000000000 as u64
+    policy.allow_http = true
+    policy.allow_mcp = true
+    policy.allow_postgres = true
+    return true
+}
+
+export function spool_permissions_init(permissions: *PermissionSet, tenant_id: u64): bool {
+    if permissions == null || tenant_id == 0 as u64 { return false }
+    permissions.tenant_id = tenant_id
+    permissions.can_schedule = true
+    permissions.can_execute = true
+    permissions.can_cancel = true
+    permissions.can_read_usage = true
+    return true
+}
+
+export function spool_tenant_matches(policy: *TenantPolicy, tenant_id: u64): bool {
+    return policy != null && policy.tenant_id == tenant_id && tenant_id != 0 as u64
+}
+
+export function spool_permission_allows(permissions: *PermissionSet, tenant_id: u64, operation: int): bool {
+    if permissions == null || permissions.tenant_id != tenant_id { return false }
+    if operation == 0 { return permissions.can_schedule }
+    if operation == 1 { return permissions.can_execute }
+    if operation == 2 { return permissions.can_cancel }
+    if operation == 3 { return permissions.can_read_usage }
+    return false
+}
+
+export function spool_tenant_allows_io(policy: *TenantPolicy, tenant_id: u64, active_io: usize): bool {
+    return spool_tenant_matches(policy, tenant_id) && active_io < policy.max_io
+}

@@ -1,0 +1,38 @@
+module spool
+
+import "./spool/core.noqeri"
+import "./spool/scheduler.noqeri"
+import "./spool/worker.noqeri"
+import "./spool/retry.noqeri"
+import "./spool/tenant.noqeri"
+import "./spool/meter.noqeri"
+import "./spool/transports.noqeri"
+
+record SpoolEngine {
+    scheduler: Scheduler
+    workers: WorkerPool
+    meter: UsageMeter
+    http: HttpBinding
+    postgres: PostgresBinding
+    mcp: McpBinding
+}
+
+export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quota: u64): bool {
+    if engine == null { return false }
+    if !spool_scheduler_init(&engine.scheduler, spool_scheduler_capacity()) { return false }
+    if !spool_worker_pool_init(&engine.workers, worker_count) { return false }
+    if !spool_meter_init(&engine.meter, quota) { return false }
+    if !spool_http_init(&engine.http) { return false }
+    if !spool_postgres_init(&engine.postgres, 16 as usize) { return false }
+    if !spool_mcp_init(&engine.mcp) { return false }
+    return true
+}
+
+export function spool_engine_ready(engine: *SpoolEngine): bool {
+    return engine != null && spool_postgres_valid(&engine.postgres) && spool_http_valid(&engine.http) && spool_mcp_valid(&engine.mcp) && spool_meter_accurate(&engine.meter)
+}
+
+export function spool_idle_memory_target_mb(): usize { return 15 as usize }
+export function spool_target_memory_mb(): usize { return 256 as usize }
+export function spool_sustained_test_hours(): usize { return 72 as usize }
+

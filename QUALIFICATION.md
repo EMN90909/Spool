@@ -1,0 +1,30 @@
+# Spool qualification contract
+
+Qualification is evidence, not a declaration in source code. A green source
+or unit job does not imply that a 72-hour run, PostgreSQL deployment, or a
+memory target has already been measured.
+
+## Gates
+
+1. Source and unit checks compile `src/spool.noqeri` and run
+   `tests/spool_test.noqeri` with the Noqeri compiler from
+   `EMN90909/Noqeri`.
+2. The capacity job schedules 100,000 records and executes the 1,000-workflow
+   bounded-concurrency model. It records peak RSS as an artifact.
+3. Recovery tests append committed records, replay them, and fail if a
+   committed sequence disappears or an already-committed effect is accepted a
+   second time.
+4. Tenant tests exercise cross-tenant schedule, execute, cancel, usage, HTTP,
+   MCP and PostgreSQL denials.
+5. PostgreSQL tests run only when `SPOOL_POSTGRES_URL` is configured. They must
+   use TLS verification and a bounded pool; missing secrets are reported as
+   blocked rather than silently passed.
+6. MCP tests run the stdio and Streamable HTTP contract against a reference
+   client. Protocol compatibility is not inferred from a type-check alone.
+7. The 72-hour job is manual/scheduled and intentionally separate from the
+   fast PR gate. Its result must be retained as an Actions artifact.
+
+The pure-Noqeri layer expresses the policy and state transitions. Noqeri's
+native runtime supplies the actual sockets, TLS, PostgreSQL and atomic host
+boundaries. A deployment must provide those adapters before it can claim the
+external gates.

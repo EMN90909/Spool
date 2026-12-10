@@ -1,0 +1,52 @@
+module spool.meter
+
+record UsageMeter {
+    quota: u64
+    reserved: u64
+    committed: u64
+    released: u64
+    rejected: u64
+}
+
+export function spool_meter_init(meter: *UsageMeter, quota: u64): bool {
+    if meter == null || quota == 0 as u64 { return false }
+    meter.quota = quota
+    meter.reserved = 0 as u64
+    meter.committed = 0 as u64
+    meter.released = 0 as u64
+    meter.rejected = 0 as u64
+    return true
+}
+
+// The native Postgres/atomic adapter wraps this transition in one transaction
+// or compare-exchange. Keeping the state transition here makes the accounting
+// policy identical in local, checked and distributed execution.
+export function spool_meter_reserve(meter: *UsageMeter, units: u64): bool {
+    if meter == null || units == 0 as u64 { return false }
+    if units > meter.quota - meter.committed - meter.reserved { meter.rejected = meter.rejected + 1 as u64; return false }
+    meter.reserved = meter.reserved + units
+    return true
+}
+
+export function spool_meter_commit(meter: *UsageMeter, units: u64): bool {
+    if meter == null || units == 0 as u64 || units > meter.reserved { return false }
+    meter.reserved = meter.reserved - units
+    meter.committed = meter.committed + units
+    return true
+}
+
+export function spool_meter_release(meter: *UsageMeter, units: u64): bool {
+    if meter == null || units == 0 as u64 || units > meter.reserved { return false }
+    meter.reserved = meter.reserved - units
+    meter.released = meter.released + units
+    return true
+}
+
+export function spool_meter_total(meter: *UsageMeter): u64 {
+    if meter == null { return 0 as u64 }
+    return meter.committed + meter.reserved
+}
+
+export function spool_meter_accurate(meter: *UsageMeter): bool {
+    return meter != null && spool_meter_total(meter) <= meter.quota
+}
