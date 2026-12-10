@@ -20,7 +20,30 @@ function check_durability(): bool {
     if !spool_scheduler_start(&scheduler) { return false }
     let sequence: u64 = spool_scheduler_append_commit(&scheduler, &record, 9 as u64, 7 as u64)
     if sequence == 0 as u64 { return false }
-    return spool_scheduler_replay(&scheduler, &record) && !spool_scheduler_has_lost_commits(&scheduler)
+    if !spool_scheduler_replay(&scheduler, &record) || spool_scheduler_has_lost_commits(&scheduler) { return false }
+    let workflow: Workflow
+    if !spool_workflow_init(&workflow, 10 as u64, 7 as u64, 0 as i64, 1000 as u64, 3 as usize, 77 as u64) { return false }
+    if !spool_workflow_start(&workflow, 11 as u64, 0 as i64) { return false }
+    if !spool_workflow_recover(&workflow, 1 as i64) { return false }
+    if workflow.state != spool_state_waiting_retry() { return false }
+    if !spool_workflow_start(&workflow, 12 as u64, 1 as i64) { return false }
+    if !spool_workflow_reserve_effect(&workflow) || !spool_workflow_commit_effect(&workflow, 2 as u64) { return false }
+    return spool_workflow_recover(&workflow, 2 as i64) && workflow.state == spool_state_committed()
+}
+
+function check_security_and_metering(): bool {
+    let policy: TenantPolicy
+    let permissions: PermissionSet
+    let meter: UsageMeter
+    let retry: RetryPolicy
+    if !spool_tenant_policy_init(&policy, 7 as u64) || !spool_permissions_init(&permissions, 7 as u64) { return false }
+    if !spool_tenant_matches(&policy, 7 as u64) || spool_tenant_matches(&policy, 8 as u64) { return false }
+    if !spool_permission_allows(&permissions, 7 as u64, 0) || spool_permission_allows(&permissions, 8 as u64, 0) { return false }
+    if !spool_meter_init(&meter, 100 as u64) { return false }
+    if !spool_meter_reserve(&meter, 40 as u64) || !spool_meter_commit(&meter, 40 as u64) { return false }
+    if spool_meter_reserve(&meter, 70 as u64) || !spool_meter_accurate(&meter) { return false }
+    if !spool_retry_init(&retry, 4 as usize, 10 as u64, 100 as u64) { return false }
+    return spool_retry_allowed(&retry, 1 as usize, -1 as isize) && spool_retry_delay_ms(&retry, 3 as usize) == 40 as u64
 }
 
 function check_limits(): bool {
@@ -30,7 +53,7 @@ function check_limits(): bool {
     return spool_scheduler_capacity() >= 100000 as usize && spool_scheduler_io_target() >= 1000 as usize && spool_sustained_test_hours() == 72 as usize
 }
 
-if check_workflow() && check_durability() && check_limits() {
+if check_workflow() && check_durability() && check_security_and_metering() && check_limits() {
     print("SPOOL_UNIT_PASS")
 } else {
     print("SPOOL_UNIT_FAIL")
