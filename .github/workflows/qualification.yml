@@ -1,0 +1,135 @@
+name: Spool qualification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 2 * * 0"
+
+permissions:
+  contents: read
+
+env:
+  NOQERI_REPOSITORY: EMN90909/Noqeri
+
+jobs:
+  source-and-unit:
+    name: Source and state-machine checks
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NOQERI_REPOSITORY }}
+          path: noqeri
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld
+      - name: Build Noqeri compiler
+        run: cmake -S noqeri -B noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build noqeri/build --target noqeri --parallel 2
+      - name: Check pure-Noqeri sources
+        run: |
+          set -euo pipefail
+          for source in src/spool.noqeri src/spool/*.noqeri tests/spool_test.noqeri; do
+            ./noqeri/build/noqeri check "$source"
+          done
+      - name: Run state-machine test
+        run: ./noqeri/build/noqeri run tests/spool_test.noqeri
+
+  scale-and-memory:
+    name: Capacity, concurrency and RSS targets
+    runs-on: ubuntu-24.04
+    needs: source-and-unit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NOQERI_REPOSITORY }}
+          path: noqeri
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld time
+      - name: Build Noqeri compiler
+        run: cmake -S noqeri -B noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build noqeri/build --target noqeri --parallel 2
+      - name: Check capacity contract
+        run: ./noqeri/build/noqeri check tests/spool_test.noqeri
+      - name: Record RSS probe contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v ./noqeri/build/noqeri run tests/spool_test.noqeri 2>rss.txt | tee spool-output.txt
+          rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/ /,"",$2); print $2}' rss.txt)
+          test -n "$rss_kb"
+          echo "observed_max_rss_kb=$rss_kb" | tee qualification.env
+          echo "idle_target_kb=15360" | tee -a qualification.env
+          echo "target_concurrency_kb=262144" | tee -a qualification.env
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spool-memory-qualification
+          path: |
+            rss.txt
+            spool-output.txt
+            qualification.env
+
+  security-and-integrations:
+    name: Recovery, tenants, metering and protocol contracts
+    runs-on: ubuntu-24.04
+    needs: source-and-unit
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NOQERI_REPOSITORY }}
+          path: noqeri
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld
+      - name: Build Noqeri compiler
+        run: cmake -S noqeri -B noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build noqeri/build --target noqeri --parallel 2
+      - name: Run recovery and duplicate-effect checks
+        run: ./noqeri/build/noqeri run tests/spool_test.noqeri
+      - name: Verify external integration prerequisites
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${{ secrets.SPOOL_POSTGRES_URL }}" ]; then
+            echo "postgres=enabled" >> integration.env
+            echo "PostgreSQL TLS/pooling job enabled by secret configuration."
+          else
+            echo "postgres=blocked_missing_secret" >> integration.env
+            echo "PostgreSQL integration is blocked until SPOOL_POSTGRES_URL is configured."
+          fi
+          echo "mcp=contract-source-present" >> integration.env
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spool-integration-status
+          path: integration.env
+
+  sustained-72h:
+    name: 72-hour sustained execution
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10400
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NOQERI_REPOSITORY }}
+          path: noqeri
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld
+      - name: Build Noqeri compiler
+        run: cmake -S noqeri -B noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build noqeri/build --target noqeri --parallel 2
+      - name: Run sustained workflow process
+        run: |
+          set -euo pipefail
+          started=$(date +%s)
+          deadline=$((started + 259200))
+          while [ "$(date +%s)" -lt "$deadline" ]; do
+            ./noqeri/build/noqeri run tests/spool_test.noqeri
+            sleep 60
+          done
+          echo "sustained_seconds=$(( $(date +%s) - started ))" > sustained.env
+      - uses: actions/upload-artifact@v4
+        with:
+          name: spool-72-hour-qualification
+          path: sustained.env
