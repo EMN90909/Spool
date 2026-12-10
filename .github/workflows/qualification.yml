@@ -53,11 +53,13 @@ jobs:
         run: cmake -S noqeri -B noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build noqeri/build --target noqeri --parallel 2
       - name: Check capacity contract
         run: ./noqeri/build/noqeri check tests/spool_test.noqeri
+      - name: Exercise 100,000 scheduled entries and 1,000 I/O slots
+        run: ./noqeri/build/noqeri run benchmarks/scale.noqeri
       - name: Record RSS probe contract
         shell: bash
         run: |
           set -euo pipefail
-          /usr/bin/time -v ./noqeri/build/noqeri run tests/spool_test.noqeri 2>rss.txt | tee spool-output.txt
+          /usr/bin/time -v ./noqeri/build/noqeri run benchmarks/scale.noqeri 2>rss.txt | tee spool-output.txt
           rss_kb=$(awk -F: '/Maximum resident set size/ {gsub(/ /,"",$2); print $2}' rss.txt)
           test -n "$rss_kb"
           echo "observed_max_rss_kb=$rss_kb" | tee qualification.env

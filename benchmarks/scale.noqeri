@@ -1,0 +1,48 @@
+import "../src/spool.noqeri"
+import "../src/spool/event_loop.noqeri"
+
+function exercise_persisted_schedule_count(): bool {
+    let scheduler: Scheduler
+    if !spool_scheduler_init(&scheduler, spool_scheduler_capacity()) { return false }
+    let index: usize = 0 as usize
+    while index < 100000 as usize {
+        if !spool_scheduler_schedule(&scheduler) { return false }
+        index = index + 1 as usize
+    }
+    return scheduler.scheduled == 100000 as usize
+}
+
+function exercise_concurrent_io_slots(): bool {
+    let pool: WorkerPool
+    if !spool_worker_pool_init(&pool, spool_scheduler_io_target()) { return false }
+    let index: usize = 0 as usize
+    while index < 1000 as usize {
+        if !spool_worker_acquire(&pool) { return false }
+        index = index + 1 as usize
+    }
+    if pool.peak_active != 1000 as usize { return false }
+    while pool.active > 0 as usize {
+        if !spool_worker_complete(&pool) { return false }
+    }
+    return pool.completed == 1000 as u64
+}
+
+function exercise_event_loop(): bool {
+    let loop: EventLoop
+    let event: TimerEvent
+    if !spool_event_loop_init(&loop, 0 as i64) { return false }
+    event.id = 1 as u64
+    event.due_at_ms = 10 as i64
+    event.timeout_ms = 1000 as u64
+    event.cancelled = false
+    event.fired = false
+    if !spool_event_loop_wait(&loop, &event) { return false }
+    if spool_event_loop_tick(&loop, 10 as i64) != 1 as usize { return false }
+    return spool_event_loop_take_ready(&loop)
+}
+
+if exercise_persisted_schedule_count() && exercise_concurrent_io_slots() && exercise_event_loop() {
+    print("SPOOL_SCALE_PASS")
+} else {
+    print("SPOOL_SCALE_FAIL")
+}

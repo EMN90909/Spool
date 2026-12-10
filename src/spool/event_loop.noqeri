@@ -1,0 +1,67 @@
+module spool.event_loop
+
+record EventLoop {
+    now_ms: i64
+    ready_events: usize
+    waiting_events: usize
+    wakeups: u64
+    cancelled: u64
+    stopped: bool
+}
+
+record TimerEvent {
+    id: u64
+    due_at_ms: i64
+    timeout_ms: u64
+    cancelled: bool
+    fired: bool
+}
+
+export function spool_event_loop_init(loop: *EventLoop, now_ms: i64): bool {
+    if loop == null { return false }
+    loop.now_ms = now_ms
+    loop.ready_events = 0 as usize
+    loop.waiting_events = 0 as usize
+    loop.wakeups = 0 as u64
+    loop.cancelled = 0 as u64
+    loop.stopped = false
+    return true
+}
+
+export function spool_event_loop_wait(loop: *EventLoop, event: *TimerEvent): bool {
+    if loop == null || event == null || loop.stopped || event.id == 0 as u64 || event.cancelled || event.fired { return false }
+    loop.waiting_events = loop.waiting_events + 1 as usize
+    return true
+}
+
+export function spool_event_loop_tick(loop: *EventLoop, now_ms: i64): usize {
+    if loop == null || loop.stopped { return 0 as usize }
+    loop.now_ms = now_ms
+    if loop.waiting_events == 0 as usize { return 0 as usize }
+    loop.ready_events = loop.waiting_events
+    loop.waiting_events = 0 as usize
+    loop.wakeups = loop.wakeups + loop.ready_events as u64
+    return loop.ready_events
+}
+
+export function spool_event_loop_cancel(loop: *EventLoop, event: *TimerEvent): bool {
+    if loop == null || event == null || event.cancelled || event.fired { return false }
+    event.cancelled = true
+    if loop.waiting_events > 0 as usize { loop.waiting_events = loop.waiting_events - 1 as usize }
+    loop.cancelled = loop.cancelled + 1 as u64
+    return true
+}
+
+export function spool_event_loop_take_ready(loop: *EventLoop): bool {
+    if loop == null || loop.ready_events == 0 as usize { return false }
+    loop.ready_events = loop.ready_events - 1 as usize
+    return true
+}
+
+export function spool_event_loop_stop(loop: *EventLoop): bool {
+    if loop == null { return false }
+    loop.stopped = true
+    loop.ready_events = 0 as usize
+    loop.waiting_events = 0 as usize
+    return true
+}

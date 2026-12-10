@@ -24,7 +24,10 @@ not an internal compiler feature.
 The repository contains the first pure-Noqeri API and qualification harness.
 The GitHub Actions workflow is the authority for measured qualification. The
 memory, 72-hour, PostgreSQL and external MCP gates are not claimed as passed
-until their corresponding workflow jobs produce artifacts.
+until their corresponding workflow jobs produce artifacts. The scale harness
+exercises 100,000 scheduler entries and 1,000 worker slots; its storage is a
+deterministic in-process qualification model until a durable PostgreSQL or
+file-backed adapter is configured.
 
 ## Targets
 
