@@ -176,7 +176,7 @@ export function spool_workflow_timeout(workflow: *Workflow): bool {
 }
 
 export function spool_workflow_recover(workflow: *Workflow, retry_at_ms: i64): bool {
-    if workflow == null || workflow.state != spool_state_running() { return false }
+    if workflow == null || (workflow.state != spool_state_running() && workflow.state != spool_state_timed_out()) { return false }
     if workflow.effect_state == spool_effect_committed() { return spool_workflow_commit(workflow) }
     workflow.lease_token = 0 as u64
     workflow.lease_expires_at_ms = 0 as i64
