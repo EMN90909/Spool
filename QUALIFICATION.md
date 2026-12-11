@@ -18,13 +18,17 @@ memory target has already been measured.
    second time.
 4. Tenant tests exercise cross-tenant schedule, execute, cancel, usage, HTTP,
    MCP and PostgreSQL denials.
-5. PostgreSQL tests run only when `SPOOL_POSTGRES_URL` is configured. They must
-   use TLS verification and a bounded pool; missing secrets are reported as
-   blocked rather than silently passed.
+5. PostgreSQL qualification starts an isolated PostgreSQL service in CI,
+   applies `adapters/postgres/schema.sql`, and runs
+   `tests/postgres_smoke.sql`. Production deployments must additionally use
+   TLS verification and a bounded connection pool.
 6. MCP tests run the stdio and Streamable HTTP contract against a reference
    client. Protocol compatibility is not inferred from a type-check alone.
 7. The 72-hour job is manual/scheduled and intentionally separate from the
    fast PR gate. Its result must be retained as an Actions artifact.
+8. The C11 WAL adapter is compiled with strict warnings and AddressSanitizer /
+   UndefinedBehaviorSanitizer. It must replay committed markers, fence stale
+   leases, reject duplicate effects and truncate an incomplete tail.
 
 The pure-Noqeri layer expresses the policy and state transitions. Noqeri's
 native runtime supplies the actual sockets, TLS, PostgreSQL and atomic host
