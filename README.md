@@ -19,6 +19,12 @@ The low-level host adapters remain in the Noqeri repository. Spool owns the
 workflow policy and state machine so automation is a supported Noqeri library,
 not an internal compiler feature.
 
+Production policy primitives now include overflow-safe request/result limits,
+per-tenant token-bucket admission, metrics counters, tenant-bound trace
+context, and strict lease-fencing helpers for workers that may outlive a
+lease. `include/spool/spool_abi.h` defines the small C ABI required by a
+SQLite/WAL, PostgreSQL, Rill, or Scurry/Tern adapter.
+
 ## Status
 
 The repository contains a pure-Noqeri API, explicit admission controls and a
@@ -51,6 +57,9 @@ file-backed adapter is configured.
 The in-process resource budget is a policy guard, not a substitute for an OS
 RSS measurement. CI therefore fails the scale-process upper bound at 256 MB,
 while the idle <15 MB target remains pending a standalone native engine probe.
+
+See [COMPATIBILITY.md](COMPATIBILITY.md) for the comparison with libuv,
+libevent, SQLite WAL and OpenTelemetry-style host boundaries.
 
 ## License
 
