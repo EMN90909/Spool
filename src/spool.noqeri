@@ -10,6 +10,7 @@ import "./spool/transports.noqeri"
 import "./spool/event_loop.noqeri"
 import "./spool/resources.noqeri"
 import "./spool/rill_bridge.noqeri"
+import "./spool/production.noqeri"
 
 record SpoolEngine {
     scheduler: Scheduler
@@ -22,6 +23,9 @@ record SpoolEngine {
     mcp: McpBinding
     tracker: TaskTracker
     shutdown: SpoolShutdownCoordinator
+    limits: SpoolLimits
+    rate_limit: TokenBucket
+    metrics: SpoolMetrics
 }
 
 export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quota: u64): bool {
@@ -40,6 +44,9 @@ export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quo
     }
     if !spool_tracker_init(&engine.tracker, max_backlog) { return false }
     if !spool_shutdown_init(&engine.shutdown) { return false }
+    if !spool_limits_init(&engine.limits) || !spool_limits_valid(&engine.limits) { return false }
+    if !spool_token_bucket_init(&engine.rate_limit, 1000 as u64, 1 as u64, 0 as i64) { return false }
+    if !spool_metrics_init(&engine.metrics) { return false }
     return true
 }
 
@@ -123,6 +130,18 @@ export function spool_engine_charge_io(engine: *SpoolEngine, operations: usize):
 
 export function spool_engine_usage_ok(engine: *SpoolEngine): bool {
     return engine != null && spool_resource_within_budget(&engine.resources)
+}
+
+export function spool_engine_allow_request(engine: *SpoolEngine, now_ms: i64, request_bytes: usize): int {
+    if engine == null || !spool_request_size_valid(&engine.limits, request_bytes) { return 413 }
+    if engine.shutdown.admit_cancelled || engine.tracker.closing { engine.metrics.rejected = engine.metrics.rejected + 1 as u64; return 503 }
+    if !spool_token_bucket_take(&engine.rate_limit, now_ms, 1 as u64) { engine.metrics.rejected = engine.metrics.rejected + 1 as u64; return 429 }
+    if !spool_metrics_record_admission(&engine.metrics, request_bytes as u64) { return 500 }
+    return 200
+}
+
+export function spool_engine_record_result(engine: *SpoolEngine, result_bytes: usize, ok: bool): bool {
+    return engine != null && spool_result_size_valid(&engine.limits, result_bytes) && spool_metrics_record_completion(&engine.metrics, result_bytes as u64, ok)
 }
 
 export function spool_idle_memory_target_mb(): usize { return 15 as usize }
