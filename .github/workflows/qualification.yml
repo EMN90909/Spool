@@ -2,7 +2,7 @@ name: Spool qualification
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/production-wal]
   pull_request:
   workflow_dispatch:
   schedule:
