@@ -26,7 +26,7 @@ export function spool_scheduler_capacity(): usize { return 100000 as usize }
 export function spool_scheduler_io_target(): usize { return 1000 as usize }
 
 export function spool_scheduler_init(scheduler: *Scheduler, capacity: usize): bool {
-    if scheduler == null || capacity == 0 as usize { return false }
+    if scheduler == null || capacity == 0 as usize || capacity > 10000000 as usize { return false }
     scheduler.capacity = capacity
     scheduler.scheduled = 0 as usize
     scheduler.running = 0 as usize
