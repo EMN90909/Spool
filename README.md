@@ -25,6 +25,13 @@ context, and strict lease-fencing helpers for workers that may outlive a
 lease. `include/spool/spool_abi.h` defines the small C ABI required by a
 SQLite/WAL, PostgreSQL, Rill, or Scurry/Tern adapter.
 
+The repository also ships a portable C11 append-only WAL adapter in
+`src/spool_wal.c`. It fsyncs reserve, commit and release records, truncates a
+torn tail during replay, preserves committed effect markers across restart and
+rejects stale lease generations and duplicate commits. The PostgreSQL contract
+in `adapters/postgres/schema.sql` mirrors those invariants with row locks,
+`SKIP LOCKED` claims, unique effect keys and transactional commit functions.
+
 ## Status
 
 The repository contains a pure-Noqeri API, explicit admission controls and a
@@ -51,7 +58,8 @@ file-backed adapter is configured.
 | Duplicate side effects | rejected where supported | effect-key state machine test |
 | Tenant isolation | all policy tests | negative authorization tests |
 | Usage metering | atomic/accurate adapter contract | ledger invariant tests |
-| PostgreSQL | TLS + pooling | secret-backed integration job |
+| PostgreSQL | TLS + pooling | container-backed transactional smoke job; deployment TLS remains host configuration |
+| WAL recovery | no lost committed marker after torn tail | C11 adapter + sanitizer job |
 | MCP | interoperability | protocol contract job |
 
 The in-process resource budget is a policy guard, not a substitute for an OS
