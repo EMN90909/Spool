@@ -13,7 +13,7 @@ record WorkerPool {
 }
 
 export function spool_worker_pool_init(pool: *WorkerPool, max_workers: usize): bool {
-    if pool == null || max_workers == 0 as usize { return false }
+    if pool == null || max_workers == 0 as usize || max_workers > 1000000 as usize { return false }
     pool.max_workers = max_workers
     pool.active = 0 as usize
     pool.peak_active = 0 as usize
