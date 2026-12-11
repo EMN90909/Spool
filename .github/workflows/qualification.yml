@@ -2,7 +2,7 @@ name: Spool qualification
 
 on:
   push:
-    branches: [main]
+    branches: [main, codex/production-wal]
   pull_request:
   workflow_dispatch:
   schedule:
@@ -37,6 +37,11 @@ jobs:
           done
       - name: Compile stable C host adapter ABI
         run: cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/spool_abi_compile.c -o /tmp/spool-abi-compile && /tmp/spool-abi-compile
+      - name: Compile and run durable WAL adapter
+        run: |
+          set -euo pipefail
+          cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Wconversion -Wshadow -pedantic -Iinclude src/spool_wal.c tests/spool_wal_test.c -o /tmp/spool-wal-test
+          /tmp/spool-wal-test
       - name: Run state-machine test
         run: ./noqeri/build/noqeri run tests/spool_test.noqeri
       - name: Build and run state-machine test (LLVM AOT -O3 --thinlto)
@@ -131,6 +136,52 @@ jobs:
         with:
           name: spool-integration-status
           path: integration.env
+
+  durability-and-sanitizers:
+    name: Durable WAL and sanitizer checks
+    runs-on: ubuntu-24.04
+    needs: source-and-unit
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run WAL adapter under ASan and UBSan
+        run: |
+          set -euo pipefail
+          cc -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -Iinclude \
+            -fsanitize=address,undefined -fno-omit-frame-pointer \
+            src/spool_wal.c tests/spool_wal_test.c -o /tmp/spool-wal-sanitize
+          ASAN_OPTIONS=detect_leaks=0 /tmp/spool-wal-sanitize
+
+  postgres-qualification:
+    name: PostgreSQL transactional durability
+    runs-on: ubuntu-24.04
+    needs: source-and-unit
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: spool
+          POSTGRES_USER: spool
+          POSTGRES_PASSWORD: spool
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U spool -d spool"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PostgreSQL client
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: Apply durable schema and run transaction smoke test
+        env:
+          PGPASSWORD: spool
+        run: |
+          set -euo pipefail
+          psql --host=127.0.0.1 --port=5432 --username=spool --dbname=spool \
+            --set=ON_ERROR_STOP=1 --file=adapters/postgres/schema.sql
+          psql --host=127.0.0.1 --port=5432 --username=spool --dbname=spool \
+            --set=ON_ERROR_STOP=1 --file=tests/postgres_smoke.sql
 
   sustained-72h:
     name: 72-hour sustained execution
