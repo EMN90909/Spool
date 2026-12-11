@@ -70,7 +70,50 @@ function check_limits(): bool {
     if !spool_worker_pool_init(&pool, 2 as usize) { return false }
     if !spool_worker_enqueue(&pool) || !spool_worker_enqueue(&pool) || !spool_worker_dequeue(&pool) { return false }
     if !spool_worker_enqueue(&pool) { return false }
+    let bounded_pool: WorkerPool
+    let bounded_scheduler: Scheduler
+    if spool_worker_pool_init(&bounded_pool, 1000001 as usize) || spool_scheduler_init(&bounded_scheduler, 10000001 as usize) { return false }
     return spool_scheduler_capacity() >= 100000 as usize && spool_scheduler_io_target() >= 1000 as usize && spool_sustained_test_hours() == 72 as usize && pool.queued == 2 as usize
+}
+
+function check_production_controls(): bool {
+    let limits: SpoolLimits
+    if !spool_limits_init(&limits) || !spool_limits_valid(&limits) { return false }
+    if !spool_request_size_valid(&limits, 1024 as usize) || spool_request_size_valid(&limits, limits.max_request_bytes + 1 as usize) { return false }
+
+    let bucket: TokenBucket
+    if !spool_token_bucket_init(&bucket, 2 as u64, 1 as u64, 0 as i64) { return false }
+    if !spool_token_bucket_take(&bucket, 0 as i64, 1 as u64) || !spool_token_bucket_take(&bucket, 0 as i64, 1 as u64) { return false }
+    if spool_token_bucket_take(&bucket, 0 as i64, 1 as u64) { return false }
+    if !spool_token_bucket_take(&bucket, 1 as i64, 1 as u64) { return false }
+
+    let metrics: SpoolMetrics
+    if !spool_metrics_init(&metrics) || !spool_metrics_record_admission(&metrics, 10 as u64) || !spool_metrics_record_completion(&metrics, 20 as u64, true) { return false }
+    if metrics.admitted != 1 as u64 || metrics.completed != 1 as u64 || metrics.bytes_in != 10 as u64 || metrics.bytes_out != 20 as u64 { return false }
+
+    let context: SpoolTraceContext
+    if !spool_trace_init(&context, 1 as u64, 2 as u64, 3 as u64, 7 as u64, true) || !spool_trace_same_tenant(&context, 7 as u64) || spool_trace_same_tenant(&context, 8 as u64) { return false }
+
+    let engine: SpoolEngine
+    if !spool_engine_init(&engine, 2 as usize, 1000 as u64) { return false }
+    if spool_engine_allow_request(&engine, 0 as i64, 1048577 as usize) != 413 { return false }
+    if spool_engine_allow_request(&engine, 0 as i64, 100 as usize) != 200 || !spool_engine_record_result(&engine, 50 as usize, true) { return false }
+    return engine.metrics.admitted == 1 as u64 && engine.metrics.completed == 1 as u64
+}
+
+function check_lease_fencing(): bool {
+    let workflow: Workflow
+    if !spool_workflow_init(&workflow, 101 as u64, 7 as u64, 0 as i64, 100 as u64, 3 as usize, 88 as u64) { return false }
+    if !spool_workflow_start(&workflow, 11 as u64, 0 as i64) { return false }
+    let first_generation: u64 = workflow.lease_generation
+    if !spool_workflow_timeout(&workflow) || !spool_workflow_recover(&workflow, 0 as i64) { return false }
+    if !spool_workflow_start(&workflow, 12 as u64, 0 as i64) || workflow.lease_generation <= first_generation { return false }
+    if spool_workflow_reserve_effect_for_lease(&workflow, 11 as u64, 1 as i64) { return false }
+    if !spool_workflow_reserve_effect_for_lease(&workflow, 12 as u64, 1 as i64) { return false }
+    if spool_workflow_commit_effect_for_lease(&workflow, 11 as u64, 1 as u64, 1 as i64) { return false }
+    if !spool_workflow_commit_effect_for_lease(&workflow, 12 as u64, 1 as u64, 1 as i64) { return false }
+    if !spool_workflow_commit_for_lease(&workflow, 12 as u64) { return false }
+    return workflow.state == spool_state_committed()
 }
 
 function check_task_tracker_and_backpressure(): bool {
@@ -233,7 +276,7 @@ function check_swarm_partitioning(): bool {
     return spool_engine_is_drained(&engine) && engine.resources.memory_used_bytes == 0 as u64
 }
 
-if check_workflow() && check_durability() && check_security_and_metering() && check_limits() && check_task_tracker_and_backpressure() && check_three_phase_shutdown() && check_swarm_partitioning() {
+if check_workflow() && check_durability() && check_security_and_metering() && check_limits() && check_production_controls() && check_lease_fencing() && check_task_tracker_and_backpressure() && check_three_phase_shutdown() && check_swarm_partitioning() {
     print("SPOOL_UNIT_PASS")
 } else {
     print("SPOOL_UNIT_FAIL")
