@@ -276,9 +276,15 @@ function check_swarm_partitioning(): bool {
     return spool_engine_is_drained(&engine) && engine.resources.memory_used_bytes == 0 as u64
 }
 
-if check_workflow() && check_durability() && check_security_and_metering() && check_limits() && check_production_controls() && check_lease_fencing() && check_task_tracker_and_backpressure() && check_three_phase_shutdown() && check_swarm_partitioning() {
-    print("SPOOL_UNIT_PASS")
-} else {
-    print("SPOOL_UNIT_FAIL")
-}
+let unit_ok: bool = true
+if !check_workflow() { print("FAIL workflow"); unit_ok = false }
+if !check_durability() { print("FAIL durability"); unit_ok = false }
+if !check_security_and_metering() { print("FAIL security_metering"); unit_ok = false }
+if !check_limits() { print("FAIL limits"); unit_ok = false }
+if !check_production_controls() { print("FAIL production_controls"); unit_ok = false }
+if !check_lease_fencing() { print("FAIL lease_fencing"); unit_ok = false }
+if !check_task_tracker_and_backpressure() { print("FAIL tracker_backpressure"); unit_ok = false }
+if !check_three_phase_shutdown() { print("FAIL shutdown"); unit_ok = false }
+if !check_swarm_partitioning() { print("FAIL swarm"); unit_ok = false }
+if unit_ok { print("SPOOL_UNIT_PASS") } else { print("SPOOL_UNIT_FAIL") }
 
