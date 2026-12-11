@@ -2,7 +2,7 @@
 // Unified integration test verifying Rill + Spool + Scurry operate uniformly under LLVM AOT.
 import "../src/spool.noqeri"
 import "../../Rill/src/rill.noqeri"
-import "../../Tern/scurry/src/scurry.noqeri"
+import "../../tern/scurry/src/scurry.noqeri"
 
 function test_unified_spool_scurry_rill(): bool {
     // 1. Initialize Rill runtime, TimerWheel, CancellationToken, and O(1) Leash Arena
