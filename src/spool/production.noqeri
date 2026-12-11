@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+module spool.production
+
+// Production policy primitives shared by native, PostgreSQL and file-backed
+// adapters. These are deliberately deterministic: persistence and atomics are
+// supplied by the host adapter, while admission rules remain identical in all
+// execution modes.
+record SpoolLimits {
+    max_request_bytes: usize
+    max_result_bytes: usize
+    max_workflows_per_tenant: usize
+    max_concurrent_io: usize
+    request_timeout_ms: u64
+    lease_timeout_ms: u64
+}
+
+export function spool_limits_init(limits: *SpoolLimits): bool {
+    if limits == null { return false }
+    limits.max_request_bytes = 1048576 as usize
+    limits.max_result_bytes = 4194304 as usize
+    limits.max_workflows_per_tenant = 100000 as usize
+    limits.max_concurrent_io = 1000 as usize
+    limits.request_timeout_ms = 30000 as u64
+    limits.lease_timeout_ms = 60000 as u64
+    return true
+}
+
+export function spool_limits_valid(limits: *SpoolLimits): bool {
+    return limits != null && limits.max_request_bytes > 0 as usize && limits.max_result_bytes >= limits.max_request_bytes && limits.max_workflows_per_tenant > 0 as usize && limits.max_concurrent_io > 0 as usize && limits.request_timeout_ms > 0 as u64 && limits.lease_timeout_ms >= limits.request_timeout_ms
+}
+
+export function spool_request_size_valid(limits: *SpoolLimits, bytes: usize): bool {
+    return limits != null && spool_limits_valid(limits) && bytes <= limits.max_request_bytes
+}
+
+export function spool_result_size_valid(limits: *SpoolLimits, bytes: usize): bool {
+    return limits != null && spool_limits_valid(limits) && bytes <= limits.max_result_bytes
+}
+
+// A monotonic token bucket. The host should call this from one serialized
+// tenant ledger or protect it with an atomic/transactional adapter.
+record TokenBucket {
+    capacity: u64
+    refill_per_ms: u64
+    tokens: u64
+    last_ms: i64
+    accepted: u64
+    rejected: u64
+}
+
+export function spool_token_bucket_init(bucket: *TokenBucket, capacity: u64, refill_per_ms: u64, now_ms: i64): bool {
+    if bucket == null || capacity == 0 as u64 || now_ms < 0 as i64 { return false }
+    bucket.capacity = capacity
+    bucket.refill_per_ms = refill_per_ms
+    bucket.tokens = capacity
+    bucket.last_ms = now_ms
+    bucket.accepted = 0 as u64
+    bucket.rejected = 0 as u64
+    return true
+}
+
+export function spool_token_bucket_refill(bucket: *TokenBucket, now_ms: i64): bool {
+    if bucket == null || bucket.capacity == 0 as u64 || now_ms < bucket.last_ms { return false }
+    let elapsed: u64 = now_ms - bucket.last_ms as u64
+    bucket.last_ms = now_ms
+    if bucket.refill_per_ms == 0 as u64 || elapsed == 0 as u64 || bucket.tokens == bucket.capacity { return true }
+    // Avoid multiplication overflow: saturation is equivalent to a full bucket.
+    if elapsed > (18446744073709551615 as u64) / bucket.refill_per_ms { bucket.tokens = bucket.capacity; return true }
+    let added: u64 = elapsed * bucket.refill_per_ms
+    if added >= bucket.capacity - bucket.tokens { bucket.tokens = bucket.capacity } else { bucket.tokens = bucket.tokens + added }
+    return true
+}
+
+export function spool_token_bucket_take(bucket: *TokenBucket, now_ms: i64, cost: u64): bool {
+    if bucket == null || cost == 0 as u64 || cost > bucket.capacity || !spool_token_bucket_refill(bucket, now_ms) { if bucket != null { bucket.rejected = bucket.rejected + 1 as u64 }; return false }
+    if cost > bucket.tokens { bucket.rejected = bucket.rejected + 1 as u64; return false }
+    bucket.tokens = bucket.tokens - cost
+    bucket.accepted = bucket.accepted + 1 as u64
+    return true
+}
+
+record SpoolMetrics {
+    admitted: u64
+    completed: u64
+    failed: u64
+    cancelled: u64
+    timed_out: u64
+    retried: u64
+    rejected: u64
+    bytes_in: u64
+    bytes_out: u64
+}
+
+export function spool_metrics_init(metrics: *SpoolMetrics): bool {
+    if metrics == null { return false }
+    metrics.admitted = 0 as u64
+    metrics.completed = 0 as u64
+    metrics.failed = 0 as u64
+    metrics.cancelled = 0 as u64
+    metrics.timed_out = 0 as u64
+    metrics.retried = 0 as u64
+    metrics.rejected = 0 as u64
+    metrics.bytes_in = 0 as u64
+    metrics.bytes_out = 0 as u64
+    return true
+}
+
+export function spool_metrics_record_admission(metrics: *SpoolMetrics, bytes: u64): bool {
+    if metrics == null { return false }
+    metrics.admitted = metrics.admitted + 1 as u64
+    metrics.bytes_in = metrics.bytes_in + bytes
+    return true
+}
+
+export function spool_metrics_record_completion(metrics: *SpoolMetrics, bytes: u64, ok: bool): bool {
+    if metrics == null { return false }
+    if ok { metrics.completed = metrics.completed + 1 as u64 } else { metrics.failed = metrics.failed + 1 as u64 }
+    metrics.bytes_out = metrics.bytes_out + bytes
+    return true
+}
+
+record SpoolTraceContext {
+    trace_hi: u64
+    trace_lo: u64
+    span_id: u64
+    tenant_id: u64
+    sampled: bool
+}
+
+export function spool_trace_init(context: *SpoolTraceContext, trace_hi: u64, trace_lo: u64, span_id: u64, tenant_id: u64, sampled: bool): bool {
+    if context == null || trace_hi == 0 as u64 || trace_lo == 0 as u64 || span_id == 0 as u64 || tenant_id == 0 as u64 { return false }
+    context.trace_hi = trace_hi
+    context.trace_lo = trace_lo
+    context.span_id = span_id
+    context.tenant_id = tenant_id
+    context.sampled = sampled
+    return true
+}
+
+export function spool_trace_same_tenant(context: *SpoolTraceContext, tenant_id: u64): bool {
+    return context != null && context.tenant_id != 0 as u64 && context.tenant_id == tenant_id
+}
