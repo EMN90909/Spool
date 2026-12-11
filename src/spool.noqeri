@@ -9,6 +9,7 @@ import "./spool/meter.noqeri"
 import "./spool/transports.noqeri"
 import "./spool/event_loop.noqeri"
 import "./spool/resources.noqeri"
+import "./spool/rill_bridge.noqeri"
 
 record SpoolEngine {
     scheduler: Scheduler
@@ -19,6 +20,8 @@ record SpoolEngine {
     http: HttpBinding
     postgres: PostgresBinding
     mcp: McpBinding
+    tracker: TaskTracker
+    shutdown: SpoolShutdownCoordinator
 }
 
 export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quota: u64): bool {
@@ -31,11 +34,75 @@ export function spool_engine_init(engine: *SpoolEngine, worker_count: usize, quo
     if !spool_http_init(&engine.http) { return false }
     if !spool_postgres_init(&engine.postgres, 16 as usize) { return false }
     if !spool_mcp_init(&engine.mcp) { return false }
+    let max_backlog: usize = worker_count
+    if worker_count <= 268435456 as usize {
+        max_backlog = worker_count * 4 as usize
+    }
+    if !spool_tracker_init(&engine.tracker, max_backlog) { return false }
+    if !spool_shutdown_init(&engine.shutdown) { return false }
     return true
 }
 
 export function spool_engine_ready(engine: *SpoolEngine): bool {
-    return engine != null && !engine.loop.stopped && spool_resource_within_budget(&engine.resources) && spool_postgres_valid(&engine.postgres) && spool_http_valid(&engine.http) && spool_mcp_valid(&engine.mcp) && spool_meter_accurate(&engine.meter)
+    return engine != null && !engine.loop.stopped && !engine.tracker.closing && !engine.shutdown.admit_cancelled && spool_resource_within_budget(&engine.resources) && spool_postgres_valid(&engine.postgres) && spool_http_valid(&engine.http) && spool_mcp_valid(&engine.mcp) && spool_meter_accurate(&engine.meter)
+}
+
+export function spool_engine_set_backlog_limit(engine: *SpoolEngine, max_inflight: usize): bool {
+    if engine == null || max_inflight == 0 as usize || engine.tracker.closing || engine.tracker.active > max_inflight { return false }
+    engine.tracker.max_inflight = max_inflight
+    return true
+}
+
+export function spool_engine_admit(engine: *SpoolEngine, policy: *TenantPolicy, req_bytes: u64, now_ms: i64): int {
+    if engine == null || policy == null { return 500 }
+    if engine.shutdown.admit_cancelled || engine.tracker.closing {
+        engine.tracker.rejected = engine.tracker.rejected + 1 as u64
+        return 503
+    }
+    return spool_scurry_admit_tracked(&engine.tracker, &engine.workers, &engine.resources, policy, req_bytes, now_ms)
+}
+
+export function spool_engine_complete(engine: *SpoolEngine, req_bytes: u64, ok: bool): bool {
+    if engine == null { return false }
+    return spool_scurry_complete_tracked(&engine.tracker, &engine.workers, &engine.resources, req_bytes, ok)
+}
+
+export function spool_engine_begin_shutdown(engine: *SpoolEngine, now_ms: i64): bool {
+    if engine == null { return false }
+    return spool_shutdown_phase1_cancel_admit(&engine.shutdown, &engine.tracker, now_ms)
+}
+
+export function spool_engine_drain_tasks(engine: *SpoolEngine): bool {
+    if engine == null { return false }
+    return spool_shutdown_phase2_drain_tasks(&engine.shutdown, &engine.tracker)
+}
+
+export function spool_engine_finish_shutdown(engine: *SpoolEngine, now_ms: i64): bool {
+    if engine == null { return false }
+    return spool_shutdown_phase3_drain_resources(&engine.shutdown, &engine.tracker, &engine.loop, &engine.http, &engine.postgres, &engine.mcp, now_ms)
+}
+
+export function spool_engine_shutdown_step(engine: *SpoolEngine, now_ms: i64): int {
+    if engine == null { return -1 }
+    return spool_shutdown_step(&engine.shutdown, &engine.tracker, &engine.loop, &engine.http, &engine.postgres, &engine.mcp, now_ms)
+}
+
+export function spool_engine_is_drained(engine: *SpoolEngine): bool {
+    return engine != null && spool_tracker_is_drained(&engine.tracker) && spool_shutdown_is_complete(&engine.shutdown)
+}
+
+export function spool_engine_partition_swarm_batch(engine: *SpoolEngine, out: *SwarmWorkRange, total_items: usize, worker_index: usize, worker_count: usize, min_grain: usize, bytes_per_item: u64): int {
+    if engine == null || out == null { return 500 }
+    if engine.shutdown.admit_cancelled || engine.tracker.closing {
+        engine.tracker.rejected = engine.tracker.rejected + 1 as u64
+        return 503
+    }
+    return spool_rill_swarm_partition_batch(&engine.tracker, &engine.workers, &engine.resources, out, total_items, worker_index, worker_count, min_grain, bytes_per_item)
+}
+
+export function spool_engine_complete_swarm_batch(engine: *SpoolEngine, range: *SwarmWorkRange, bytes_per_item: u64, ok: bool): bool {
+    if engine == null { return false }
+    return spool_rill_swarm_complete_batch(&engine.tracker, &engine.workers, &engine.resources, range, bytes_per_item, ok)
 }
 
 export function spool_engine_reserve_memory(engine: *SpoolEngine, bytes: u64): bool {

@@ -1,0 +1,327 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+module spool.rill_bridge
+
+import "./core.noqeri"
+import "./scheduler.noqeri"
+import "./worker.noqeri"
+import "./event_loop.noqeri"
+import "./resources.noqeri"
+import "./tenant.noqeri"
+import "./transports.noqeri"
+
+// Uniform Rill + Scurry execution bridge for Spool durable workflows.
+// Maps Scurry HTTP admission -> ResourceBudget + WorkerPool + EventLoop deadlines
+// without per-request heap allocation or GC overhead.
+record SpoolRillTaskBridge {
+    workflow_id: u64
+    tenant_id: u64
+    slot_index: usize
+    deadline_ms: u64
+    cancelled: bool
+    arena_bytes: u64
+    http_status: int
+}
+
+// Bounded in-flight task tracker enforcing hard backlog limits and drain barriers.
+record TaskTracker {
+    active: usize
+    max_inflight: usize
+    closing: bool
+    admitted: u64
+    completed: u64
+    rejected: u64
+}
+
+export function spool_shutdown_phase_running(): int { return 0 }
+export function spool_shutdown_phase_cancel_admit(): int { return 1 }
+export function spool_shutdown_phase_draining(): int { return 2 }
+export function spool_shutdown_phase_resources_drained(): int { return 3 }
+
+// Coordinates 3-phase graceful shutdown:
+// Phase 1: cancel new admissions and close TaskTracker.
+// Phase 2: drain in-flight tasks via TaskTracker until active == 0.
+// Phase 3: stop event loop and mark DB/HTTP/MCP resources drained cleanly.
+record SpoolShutdownCoordinator {
+    phase: int
+    admit_cancelled: bool
+    tasks_drained: bool
+    db_drained: bool
+    http_drained: bool
+    mcp_drained: bool
+    loop_stopped: bool
+    started_at_ms: i64
+    completed_at_ms: i64
+}
+
+export function spool_tracker_init(tracker: *TaskTracker, max_inflight: usize): bool {
+    if tracker == null || max_inflight == 0 as usize { return false }
+    tracker.active = 0 as usize
+    tracker.max_inflight = max_inflight
+    tracker.closing = false
+    tracker.admitted = 0 as u64
+    tracker.completed = 0 as u64
+    tracker.rejected = 0 as u64
+    return true
+}
+
+export function spool_tracker_enter(tracker: *TaskTracker): bool {
+    if tracker == null { return false }
+    if tracker.closing || tracker.active >= tracker.max_inflight {
+        tracker.rejected = tracker.rejected + 1 as u64
+        return false
+    }
+    tracker.active = tracker.active + 1 as usize
+    tracker.admitted = tracker.admitted + 1 as u64
+    return true
+}
+
+export function spool_tracker_enter_status(tracker: *TaskTracker): int {
+    if tracker == null { return 500 }
+    if !spool_tracker_enter(tracker) { return 503 }
+    return 200
+}
+
+export function spool_tracker_close(tracker: *TaskTracker): bool {
+    if tracker == null { return false }
+    tracker.closing = true
+    return true
+}
+
+export function spool_tracker_exit(tracker: *TaskTracker): bool {
+    if tracker == null || tracker.active == 0 as usize { return false }
+    tracker.active = tracker.active - 1 as usize
+    tracker.completed = tracker.completed + 1 as u64
+    return true
+}
+
+export function spool_tracker_rollback_enter(tracker: *TaskTracker): bool {
+    if tracker == null || tracker.active == 0 as usize { return false }
+    tracker.active = tracker.active - 1 as usize
+    if tracker.admitted > 0 as u64 {
+        tracker.admitted = tracker.admitted - 1 as u64
+    }
+    tracker.rejected = tracker.rejected + 1 as u64
+    return true
+}
+
+export function spool_tracker_is_drained(tracker: *TaskTracker): bool {
+    return tracker != null && tracker.closing && tracker.active == 0 as usize
+}
+
+export function spool_shutdown_init(coord: *SpoolShutdownCoordinator): bool {
+    if coord == null { return false }
+    coord.phase = spool_shutdown_phase_running()
+    coord.admit_cancelled = false
+    coord.tasks_drained = false
+    coord.db_drained = false
+    coord.http_drained = false
+    coord.mcp_drained = false
+    coord.loop_stopped = false
+    coord.started_at_ms = 0 as i64
+    coord.completed_at_ms = 0 as i64
+    return true
+}
+
+export function spool_shutdown_phase1_cancel_admit(coord: *SpoolShutdownCoordinator, tracker: *TaskTracker, now_ms: i64): bool {
+    if coord == null || tracker == null { return false }
+    if coord.phase > spool_shutdown_phase_cancel_admit() { return false }
+    if coord.phase == spool_shutdown_phase_running() {
+        coord.started_at_ms = now_ms
+    }
+    coord.admit_cancelled = true
+    coord.phase = spool_shutdown_phase_cancel_admit()
+    return spool_tracker_close(tracker)
+}
+
+export function spool_shutdown_phase2_drain_tasks(coord: *SpoolShutdownCoordinator, tracker: *TaskTracker): bool {
+    if coord == null || tracker == null || !coord.admit_cancelled { return false }
+    if coord.phase != spool_shutdown_phase_cancel_admit() && coord.phase != spool_shutdown_phase_draining() {
+        return false
+    }
+    coord.phase = spool_shutdown_phase_draining()
+    if !spool_tracker_is_drained(tracker) {
+        return false
+    }
+    coord.tasks_drained = true
+    return true
+}
+
+export function spool_shutdown_phase3_drain_resources(coord: *SpoolShutdownCoordinator, tracker: *TaskTracker, loop: *EventLoop, http: *HttpBinding, postgres: *PostgresBinding, mcp: *McpBinding, now_ms: i64): bool {
+    if coord == null || tracker == null { return false }
+    if !coord.admit_cancelled || coord.phase != spool_shutdown_phase_draining() || !coord.tasks_drained || !spool_tracker_is_drained(tracker) {
+        return false
+    }
+    if http == null || postgres == null { return false }
+    if loop != null {
+        if !spool_event_loop_stop(loop) { return false }
+        coord.loop_stopped = true
+    }
+    http.enabled = false
+    coord.http_drained = true
+    postgres.pooling_enabled = false
+    coord.db_drained = true
+    if mcp != null {
+        mcp.enabled = false
+        coord.mcp_drained = true
+    }
+    coord.phase = spool_shutdown_phase_resources_drained()
+    coord.completed_at_ms = now_ms
+    return true
+}
+
+export function spool_shutdown_step(coord: *SpoolShutdownCoordinator, tracker: *TaskTracker, loop: *EventLoop, http: *HttpBinding, postgres: *PostgresBinding, mcp: *McpBinding, now_ms: i64): int {
+    if coord == null || tracker == null { return -1 }
+    if coord.phase == spool_shutdown_phase_running() {
+        if !spool_shutdown_phase1_cancel_admit(coord, tracker, now_ms) { return -1 }
+    }
+    if coord.phase == spool_shutdown_phase_cancel_admit() || coord.phase == spool_shutdown_phase_draining() {
+        if spool_shutdown_phase2_drain_tasks(coord, tracker) {
+            spool_shutdown_phase3_drain_resources(coord, tracker, loop, http, postgres, mcp, now_ms)
+        }
+    }
+    return coord.phase
+}
+
+export function spool_shutdown_is_complete(coord: *SpoolShutdownCoordinator): bool {
+    return coord != null && coord.phase == spool_shutdown_phase_resources_drained() && coord.admit_cancelled && coord.tasks_drained && coord.db_drained && coord.http_drained
+}
+
+export function spool_rill_task_init(bridge: *SpoolRillTaskBridge, workflow_id: u64, tenant_id: u64, slot_index: usize, now_ms: u64, timeout_ms: u64): bool {
+    if bridge == null || workflow_id == 0 as u64 || tenant_id == 0 as u64 { return false }
+    bridge.workflow_id = workflow_id
+    bridge.tenant_id = tenant_id
+    bridge.slot_index = slot_index
+    bridge.deadline_ms = now_ms + timeout_ms
+    bridge.cancelled = false
+    bridge.arena_bytes = 0 as u64
+    bridge.http_status = 202
+    return true
+}
+
+export function spool_rill_task_expired(bridge: *SpoolRillTaskBridge, now_ms: u64): bool {
+    return bridge != null && (bridge.cancelled || now_ms >= bridge.deadline_ms)
+}
+
+export function spool_rill_task_cancel(bridge: *SpoolRillTaskBridge): void {
+    if bridge == null { return }
+    bridge.cancelled = true
+    bridge.http_status = 499
+}
+
+export function spool_scurry_admit_request(pool: *WorkerPool, budget: *ResourceBudget, policy: *TenantPolicy, req_bytes: u64, now_ms: i64): int {
+    if pool == null || budget == null || policy == null { return 500 }
+    if !policy.allow_http { return 403 }
+    if !spool_resource_memory_reserve(budget, req_bytes) { return 429 }
+    if !spool_worker_acquire(pool) {
+        spool_resource_memory_release(budget, req_bytes)
+        return 503
+    }
+    return 200
+}
+
+export function spool_scurry_admit_tracked(tracker: *TaskTracker, pool: *WorkerPool, budget: *ResourceBudget, policy: *TenantPolicy, req_bytes: u64, now_ms: i64): int {
+    if tracker == null || pool == null || budget == null || policy == null { return 500 }
+    if !policy.allow_http { return 403 }
+    if !spool_tracker_enter(tracker) { return 503 }
+    if !spool_resource_memory_reserve(budget, req_bytes) {
+        spool_tracker_rollback_enter(tracker)
+        return 429
+    }
+    if !spool_worker_acquire(pool) {
+        spool_resource_memory_release(budget, req_bytes)
+        spool_tracker_rollback_enter(tracker)
+        return 503
+    }
+    return 200
+}
+
+export function spool_scurry_complete_request(pool: *WorkerPool, budget: *ResourceBudget, req_bytes: u64, ok: bool): bool {
+    if pool == null || budget == null { return false }
+    let freed: bool = spool_resource_memory_release(budget, req_bytes)
+    let done: bool = false
+    if ok {
+        done = spool_worker_complete(pool)
+    } else {
+        done = spool_worker_fail(pool)
+    }
+    return freed && done
+}
+
+export function spool_scurry_complete_tracked(tracker: *TaskTracker, pool: *WorkerPool, budget: *ResourceBudget, req_bytes: u64, ok: bool): bool {
+    if tracker == null || pool == null || budget == null { return false }
+    let done: bool = spool_scurry_complete_request(pool, budget, req_bytes, ok)
+    let exited: bool = spool_tracker_exit(tracker)
+    return done && exited
+}
+
+export function spool_rill_swarm_partition_batch(tracker: *TaskTracker, pool: *WorkerPool, budget: *ResourceBudget, out: *SwarmWorkRange, total_items: usize, worker_index: usize, worker_count: usize, min_grain: usize, bytes_per_item: u64): int {
+    if tracker == null || pool == null || budget == null || out == null { return 500 }
+    if !spool_swarm_partition_range(out, total_items, worker_index, worker_count, min_grain) { return 400 }
+    if !spool_swarm_range_bounds_ok(out, total_items) { return 400 }
+    if tracker.closing {
+        tracker.rejected = tracker.rejected + 1 as u64
+        return 503
+    }
+    let count: usize = spool_swarm_range_len(out)
+    if count == 0 as usize {
+        return 200
+    }
+    if !spool_tracker_enter(tracker) { return 503 }
+    let req_bytes: u64 = 0 as u64
+    if bytes_per_item > 0 as u64 {
+        let count_u64: u64 = count as u64
+        if count_u64 > budget.memory_limit_bytes / bytes_per_item {
+            spool_tracker_rollback_enter(tracker)
+            return 429
+        }
+        req_bytes = count_u64 * bytes_per_item
+        if !spool_resource_memory_reserve(budget, req_bytes) {
+            spool_tracker_rollback_enter(tracker)
+            return 429
+        }
+    }
+    if !spool_worker_acquire(pool) {
+        if req_bytes > 0 as u64 {
+            spool_resource_memory_release(budget, req_bytes)
+        }
+        spool_tracker_rollback_enter(tracker)
+        return 503
+    }
+    return 200
+}
+
+export function spool_rill_swarm_complete_batch(tracker: *TaskTracker, pool: *WorkerPool, budget: *ResourceBudget, range: *SwarmWorkRange, bytes_per_item: u64, ok: bool): bool {
+    if tracker == null || pool == null || budget == null || range == null || !range.valid { return false }
+    let count: usize = spool_swarm_range_len(range)
+    if count == 0 as usize { return true }
+    let freed: bool = true
+    if bytes_per_item > 0 as u64 {
+        let count_u64: u64 = count as u64
+        if count_u64 > budget.memory_used_bytes / bytes_per_item { return false }
+        freed = spool_resource_memory_release(budget, count_u64 * bytes_per_item)
+    }
+    let done: bool = false
+    if ok {
+        done = spool_worker_complete(pool)
+    } else {
+        done = spool_worker_fail(pool)
+    }
+    let exited: bool = spool_tracker_exit(tracker)
+    return freed && done && exited
+}
+
+export function spool_rill_tick_workflow(loop: *EventLoop, event: *TimerEvent, workflow: *Workflow, now_ms: i64): int {
+    if loop == null || event == null || workflow == null { return -1 }
+    if event.cancelled || workflow.state == spool_state_cancelled() {
+        return spool_state_cancelled()
+    }
+    let ready: usize = spool_event_loop_tick(loop, now_ms)
+    if ready > 0 as usize && workflow.state != spool_state_committed() {
+        return workflow.state
+    }
+    if workflow.state == spool_state_running() && now_ms > workflow.lease_expires_at_ms {
+        spool_workflow_timeout(workflow)
+        return spool_state_timed_out()
+    }
+    return workflow.state
+}

@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: MIT
+// Unified integration test verifying Rill + Spool + Scurry operate uniformly under LLVM AOT.
+import "../src/spool.noqeri"
+import "../../Rill/src/rill.noqeri"
+import "../../Tern/scurry/src/scurry.noqeri"
+
+function test_unified_spool_scurry_rill(): bool {
+    // 1. Initialize Rill runtime, TimerWheel, CancellationToken, and O(1) Leash Arena
+    let slots: [u64; 64]
+    let rt: Runtime
+    runtimeInit(&rt, 2 as usize, 64 as usize, slice(&slots[0 as usize], 64 as usize), 64 as usize)
+
+    let twEntries: [u64; 48]
+    let tw: TimerWheel
+    timerWheelInit(&tw, 1000 as u64, slice(&twEntries[0 as usize], 48 as usize))
+
+    let rootTok: CancellationToken
+    cancellationTokenInit(&rootTok, 0 as *CancellationToken)
+    let reqTok: CancellationToken
+    cancellationTokenInit(&reqTok, &rootTok)
+
+    let arena: Arena
+    if !arenaInit(&arena, 8192 as usize) { return false }
+
+    // 2. Initialize Spool durable engine + tenant policy + Rill bridge
+    let engine: SpoolEngine
+    if !spool_engine_init(&engine, 8 as usize, 100000 as u64) { return false }
+    if !spool_engine_ready(&engine) { return false }
+
+    let policy: TenantPolicy
+    if !spool_tenant_policy_init(&policy, 7 as u64) { return false }
+    if !spool_tenant_enable_http(&policy) { return false }
+
+    let bridge: SpoolRillTaskBridge
+    if !spool_rill_task_init(&bridge, 501 as u64, 7 as u64, 0 as usize, 1000 as u64, 2000 as u64) {
+        return false
+    }
+
+    // 3. Initialize Scurry App + Express-style middleware & route dispatch
+    let app: App
+    if !app_create(&app) { return false }
+    app_use(&app, mw_request_id(&app.mw))
+    app_use(&app, mw_cors(&app.mw, "*", "GET,POST", "Content-Type"))
+    if !app_post(&app, "/v1/workflows", 101) { return false }
+
+    let ctx: Ctx
+    if !ctx_init(&ctx, 4096 as usize) { return false }
+    ctx.method = "POST"
+    ctx.path = "/v1/workflows"
+    ctx.accept = "application/nqon"
+
+    // 4. Admit HTTP request via Spool -> Dispatch via Scurry -> Schedule via Rill
+    let admitCode: int = spool_scurry_admit_request(&engine.workers, &engine.resources, &policy, 512 as u64, 1000 as i64)
+    if admitCode != 200 { return false }
+
+    let allocOff: isize = arenaAlloc(&arena, 256 as usize, 8 as usize)
+    if allocOff < 0 as isize { return false }
+
+    let hid: int = app_dispatch(&app, &ctx, 1000 as u64)
+    if hid != 101 { return false }
+
+    let wf: Workflow
+    if !spool_workflow_init(&wf, 501 as u64, 7 as u64, 1000 as i64, 2000 as u64, 3 as usize, 88 as u64) { return false }
+    if !spool_workflow_start(&wf, 9001 as u64, 1000 as i64) { return false }
+    if !spool_workflow_reserve_effect(&wf) || !spool_workflow_commit_effect(&wf, 1 as u64) || !spool_workflow_commit(&wf) {
+        return false
+    }
+
+    let task: TaskSlot
+    let jh: JoinHandle
+    runtimeSpawn(&rt, &task, 0 as usize, 501 as u64, 1 as u64, 0 as u64, 0 as u64, &jh)
+    if runtimeDrive(&rt, 1 as usize) != 1 as usize { return false }
+
+    if !ctx_send_negotiated(&ctx, 201, "{\"committed\":true}", "committed = true") { return false }
+    if ctx.res.status != 201 || !scurry_str_eq(ctx.res.content_type, "application/nqon") { return false }
+
+    // 5. Complete request + O(1) arena resets
+    if !spool_scurry_complete_request(&engine.workers, &engine.resources, 512 as u64, true) { return false }
+    ctx_reset(&ctx)
+    arenaReset(&arena)
+    if ctx.arena_used != 0 as usize || arena.used != 0 as usize { return false }
+
+    // 6. Test CoopBudget, ZeroCopyBuf, TimerBitmask6, TaskTracker, Swarm & 3-phase graceful shutdown
+    let zbuf: ZeroCopyBuf
+    let zrefs: u64 = 0 as u64
+    let raw: [u8; 64]
+    if !zeroCopyBufInit(&zbuf, slice(&raw[0 as usize], 64 as usize), &zrefs) { return false }
+    if !zeroCopyBufWriteBytes(&zbuf, slice(&raw[0 as usize], 16 as usize)) { return false }
+    let headBuf: ZeroCopyBuf
+    if !zeroCopyBufSplitTo(&zbuf, 8 as usize, &headBuf) { return false }
+    zeroCopyBufFreeze(&headBuf)
+
+    let bmask: TimerBitmask6
+    timerBitmaskInit(&bmask)
+    if !timerBitmaskSet(&bmask, 0 as usize, 3 as usize) { return false }
+
+    let swRange: SwarmWorkRange
+    if !spool_swarm_partition_range(&swRange, 100 as usize, 1 as usize, 4 as usize, 1 as usize) { return false }
+    if swRange.begin != 25 as usize || swRange.end != 50 as usize { return false }
+
+    let tracker: TaskTracker
+    spool_tracker_init(&tracker, 8 as usize)
+    if spool_scurry_admit_tracked(&tracker, &engine.workers, &engine.resources, &policy, 128 as u64, 1000 as i64) != 200 {
+        return false
+    }
+    if !spool_scurry_complete_tracked(&tracker, &engine.workers, &engine.resources, 128 as u64, true) { return false }
+
+    let coord: SpoolShutdownCoordinator
+    if !spool_shutdown_init(&coord) { return false }
+    if !spool_shutdown_phase1_cancel_admit(&coord, &tracker, 1000 as i64) { return false }
+    if !spool_shutdown_phase2_drain_tasks(&coord, &tracker) { return false }
+    if !spool_shutdown_phase3_drain_resources(&coord, &tracker, &engine.loop, &engine.http, &engine.postgres, &engine.mcp, 1000 as i64) { return false }
+    if !spool_shutdown_is_complete(&coord) { return false }
+
+    timerSchedule(&tw, 500 as u64, 501 as u64)
+    timerAdvance(&tw, 600 as u64)
+    if timerPollWake(&tw, &rt.ready) != 1 as u64 { return false }
+    cancel(&rootTok)
+    if !isCancelled(&reqTok) { return false }
+    spool_rill_task_cancel(&bridge)
+    if !bridge.cancelled || bridge.http_status != 499 { return false }
+    if !app_shutdown(&app) { return false }
+    return app.server.cancelled && wf.state == spool_state_committed()
+}
+
+if test_unified_spool_scurry_rill() {
+    print("UNIFIED_SPOOL_SCURRY_RILL_PASS")
+} else {
+    print("UNIFIED_SPOOL_SCURRY_RILL_FAIL")
+}

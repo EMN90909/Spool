@@ -31,11 +31,17 @@ jobs:
       - name: Check pure-Noqeri sources
         run: |
           set -euo pipefail
-          for source in src/spool.noqeri src/spool/*.noqeri tests/spool_test.noqeri; do
+          ./noqeri/build/noqeri check src/spool/rill_bridge.noqeri
+          for source in src/spool.noqeri src/spool/*.noqeri tests/spool_test.noqeri benchmarks/scale.noqeri; do
             ./noqeri/build/noqeri check "$source"
           done
       - name: Run state-machine test
         run: ./noqeri/build/noqeri run tests/spool_test.noqeri
+      - name: Build and run state-machine test (LLVM AOT -O3 --thinlto)
+        run: |
+          set -euo pipefail
+          ./noqeri/build/noqeri build-exe tests/spool_test.noqeri --backend=llvm -O3 --thinlto
+          ./build/spool_test
 
   scale-and-memory:
     name: Capacity, concurrency and RSS targets
@@ -52,9 +58,17 @@ jobs:
       - name: Build Noqeri compiler
         run: cmake -S noqeri -B noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build noqeri/build --target noqeri --parallel 2
       - name: Check capacity contract
-        run: ./noqeri/build/noqeri check tests/spool_test.noqeri
+        run: |
+          set -euo pipefail
+          ./noqeri/build/noqeri check tests/spool_test.noqeri
+          ./noqeri/build/noqeri check benchmarks/scale.noqeri
       - name: Exercise 100,000 scheduled entries and 1,000 I/O slots
         run: ./noqeri/build/noqeri run benchmarks/scale.noqeri
+      - name: Build and run scale benchmark (LLVM AOT -O3 --thinlto)
+        run: |
+          set -euo pipefail
+          ./noqeri/build/noqeri build-exe benchmarks/scale.noqeri --backend=llvm -O3 --thinlto
+          ./build/scale
       - name: Record RSS probe contract
         shell: bash
         run: |
@@ -140,3 +154,37 @@ jobs:
         with:
           name: spool-72-hour-qualification
           path: sustained.env
+
+  unified-rill-scurry:
+    name: Unified Spool + Rill + Scurry (LLVM AOT)
+    runs-on: ubuntu-24.04
+    needs: source-and-unit
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Spool
+      - uses: actions/checkout@v4
+        with:
+          repository: EMN90909/Noqeri
+          path: Noqeri
+      - uses: actions/checkout@v4
+        with:
+          repository: EMN90909/Rill
+          path: Rill
+      - uses: actions/checkout@v4
+        with:
+          repository: EMN90909/Tern
+          path: Tern
+      - name: Install build dependencies
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld
+      - name: Build Noqeri compiler
+        run: cmake -S Noqeri -B Noqeri/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF && cmake --build Noqeri/build --target noqeri --parallel 2
+      - name: Run unified Spool+Rill+Scurry integration test
+        working-directory: Spool
+        run: |
+          set -euo pipefail
+          NQ="$GITHUB_WORKSPACE/Noqeri/build/noqeri"
+          "$NQ" check tests/spool_scurry_rill_test.noqeri
+          "$NQ" run tests/spool_scurry_rill_test.noqeri
+          "$NQ" build-exe tests/spool_scurry_rill_test.noqeri build/spool_scurry_rill_test --backend=llvm -O3 --thinlto
+          ./build/spool_scurry_rill_test

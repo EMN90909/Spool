@@ -65,3 +65,125 @@ export function spool_worker_cancel(pool: *WorkerPool): bool {
     pool.cancelled = pool.cancelled + 1 as u64
     return true
 }
+
+// Disjoint work-range descriptor for Swarm batch partitioning with explicit
+// Leash-safe bounds invariants: 0 <= begin <= end <= total_items.
+record SwarmWorkRange {
+    worker_index: usize
+    worker_count: usize
+    begin: usize
+    end: usize
+    total_items: usize
+    grain: usize
+    valid: bool
+}
+
+export function spool_swarm_partition_range(out: *SwarmWorkRange, total_items: usize, worker_index: usize, worker_count: usize, min_grain: usize): bool {
+    if out == null { return false }
+    out.worker_index = 0 as usize
+    out.worker_count = 0 as usize
+    out.begin = 0 as usize
+    out.end = 0 as usize
+    out.total_items = 0 as usize
+    out.grain = 0 as usize
+    out.valid = false
+
+    if worker_count == 0 as usize || worker_index >= worker_count || min_grain == 0 as usize {
+        return false
+    }
+
+    if total_items == 0 as usize {
+        out.worker_index = worker_index
+        out.worker_count = worker_count
+        out.total_items = 0 as usize
+        out.grain = min_grain
+        out.valid = true
+        return true
+    }
+
+    let q: usize = total_items / worker_count
+    let r: usize = total_items % worker_count
+    let chunk: usize = q
+    if r > 0 as usize {
+        chunk = q + 1 as usize
+    }
+    if chunk < min_grain {
+        chunk = min_grain
+    }
+
+    let max_active_workers: usize = total_items / chunk
+    let begin: usize = total_items
+    if worker_index <= max_active_workers {
+        begin = worker_index * chunk
+    }
+    if begin > total_items {
+        begin = total_items
+    }
+
+    let rem: usize = total_items - begin
+    let end: usize = total_items
+    if rem > chunk {
+        end = begin + chunk
+    }
+
+    out.worker_index = worker_index
+    out.worker_count = worker_count
+    out.begin = begin
+    out.end = end
+    out.total_items = total_items
+    out.grain = chunk
+    out.valid = begin <= end && end <= total_items
+    return out.valid
+}
+
+export function spool_swarm_range_len(range: *SwarmWorkRange): usize {
+    if range == null || !range.valid || range.end < range.begin { return 0 as usize }
+    return range.end - range.begin
+}
+
+export function spool_swarm_range_bounds_ok(range: *SwarmWorkRange, buf_len: usize): bool {
+    return range != null && range.valid && range.begin <= range.end && range.end <= range.total_items && range.end <= buf_len
+}
+
+export function spool_swarm_range_contains(range: *SwarmWorkRange, index: usize): bool {
+    return range != null && range.valid && index >= range.begin && index < range.end && index < range.total_items
+}
+
+export function spool_swarm_ranges_disjoint(a: *SwarmWorkRange, b: *SwarmWorkRange): bool {
+    if a == null || b == null || !a.valid || !b.valid { return false }
+    if a.begin > a.end || b.begin > b.end { return false }
+    return a.end <= b.begin || b.end <= a.begin
+}
+
+export function spool_swarm_read_u64(items: []u64, range: *SwarmWorkRange, offset: usize, out: *u64): bool {
+    if out == null || !spool_swarm_range_bounds_ok(range, len(items)) { return false }
+    let count: usize = range.end - range.begin
+    if offset >= count { return false }
+    let idx: usize = range.begin + offset
+    if idx >= len(items) { return false }
+    *out = items[idx]
+    return true
+}
+
+export function spool_swarm_write_u64(items: []u64, range: *SwarmWorkRange, offset: usize, value: u64): bool {
+    if !spool_swarm_range_bounds_ok(range, len(items)) { return false }
+    let count: usize = range.end - range.begin
+    if offset >= count { return false }
+    let idx: usize = range.begin + offset
+    if idx >= len(items) { return false }
+    items[idx] = value
+    return true
+}
+
+export function spool_swarm_sum_u64(items: []u64, range: *SwarmWorkRange, out: *u64): bool {
+    if out == null || !spool_swarm_range_bounds_ok(range, len(items)) { return false }
+    let total: u64 = 0 as u64
+    let idx: usize = range.begin
+    while idx < range.end && idx < len(items) {
+        total = total + items[idx]
+        idx = idx + 1 as usize
+    }
+    *out = total
+    return true
+}
+

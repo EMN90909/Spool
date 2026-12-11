@@ -73,8 +73,169 @@ function check_limits(): bool {
     return spool_scheduler_capacity() >= 100000 as usize && spool_scheduler_io_target() >= 1000 as usize && spool_sustained_test_hours() == 72 as usize && pool.queued == 2 as usize
 }
 
-if check_workflow() && check_durability() && check_security_and_metering() && check_limits() {
+function check_task_tracker_and_backpressure(): bool {
+    let tracker: TaskTracker
+    if spool_tracker_init(&tracker, 0 as usize) { return false }
+    if !spool_tracker_init(&tracker, 2 as usize) { return false }
+    if spool_tracker_is_drained(&tracker) { return false }
+
+    if !spool_tracker_enter(&tracker) { return false }
+    if spool_tracker_enter_status(&tracker) != 200 { return false }
+    if tracker.active != 2 as usize || tracker.admitted != 2 as u64 { return false }
+
+    // Hard backlog bound reached: enter returns false and enter_status returns 503.
+    if spool_tracker_enter(&tracker) { return false }
+    if spool_tracker_enter_status(&tracker) != 503 { return false }
+    if tracker.rejected != 2 as u64 || tracker.active != 2 as usize { return false }
+
+    // Exit one task -> slot frees up, then close and drain.
+    if !spool_tracker_exit(&tracker) { return false }
+    if tracker.active != 1 as usize || tracker.completed != 1 as u64 { return false }
+    if !spool_tracker_enter(&tracker) { return false }
+    if !spool_tracker_close(&tracker) { return false }
+    if spool_tracker_is_drained(&tracker) { return false }
+    if spool_tracker_enter(&tracker) { return false }
+    if spool_tracker_enter_status(&tracker) != 503 { return false }
+    if !spool_tracker_exit(&tracker) || !spool_tracker_exit(&tracker) { return false }
+    if spool_tracker_exit(&tracker) { return false }
+    if !spool_tracker_is_drained(&tracker) { return false }
+
+    // Backpressure load-shedding (503 on saturated pool, 503 on closing tracker, 429 on exhausted memory).
+    let pool: WorkerPool
+    let budget: ResourceBudget
+    let policy: TenantPolicy
+    let tracked: TaskTracker
+    if !spool_worker_pool_init(&pool, 1 as usize) { return false }
+    if !spool_resource_init(&budget, 1024 as u64, 0 as u64, 8 as usize) { return false }
+    if !spool_tenant_policy_init(&policy, 9 as u64) { return false }
+    if !spool_tracker_init(&tracked, 4 as usize) { return false }
+
+    // Denied tenant -> 403 without leaking tracker or budget.
+    if spool_scurry_admit_tracked(&tracked, &pool, &budget, &policy, 256 as u64, 10 as i64) != 403 { return false }
+    if tracked.active != 0 as usize || budget.memory_used_bytes != 0 as u64 { return false }
+    if !spool_tenant_enable_http(&policy) { return false }
+
+    // Over-budget request -> 429 without leaking tracker slot.
+    if spool_scurry_admit_tracked(&tracked, &pool, &budget, &policy, 2048 as u64, 10 as i64) != 429 { return false }
+    if tracked.active != 0 as usize || pool.active != 0 as usize { return false }
+
+    // First admission succeeds; second hits saturated WorkerPool (max_workers=1) -> 503.
+    if spool_scurry_admit_tracked(&tracked, &pool, &budget, &policy, 256 as u64, 10 as i64) != 200 { return false }
+    if spool_scurry_admit_tracked(&tracked, &pool, &budget, &policy, 256 as u64, 11 as i64) != 503 { return false }
+    if tracked.active != 1 as usize || pool.active != 1 as usize || budget.memory_used_bytes != 256 as u64 { return false }
+
+    // Complete first request, then close tracker -> next request gets 503.
+    if !spool_scurry_complete_tracked(&tracked, &pool, &budget, 256 as u64, true) { return false }
+    if !spool_tracker_close(&tracked) { return false }
+    if spool_scurry_admit_tracked(&tracked, &pool, &budget, &policy, 256 as u64, 12 as i64) != 503 { return false }
+    return spool_tracker_is_drained(&tracked) && budget.memory_used_bytes == 0 as u64 && pool.completed == 1 as u64
+}
+
+function check_three_phase_shutdown(): bool {
+    let engine: SpoolEngine
+    let policy: TenantPolicy
+    if !spool_engine_init(&engine, 4 as usize, 100000 as u64) { return false }
+    if !spool_engine_set_backlog_limit(&engine, 2 as usize) { return false }
+    if !spool_tenant_policy_init(&policy, 7 as u64) || !spool_tenant_enable_http(&policy) { return false }
+    if !spool_engine_ready(&engine) { return false }
+
+    // Admit 2 in-flight tasks; 3rd is shed with 503 by hard backlog bound.
+    if spool_engine_admit(&engine, &policy, 512 as u64, 100 as i64) != 200 { return false }
+    if spool_engine_admit(&engine, &policy, 512 as u64, 101 as i64) != 200 { return false }
+    if spool_engine_admit(&engine, &policy, 512 as u64, 102 as i64) != 503 { return false }
+    if engine.tracker.active != 2 as usize || engine.workers.active != 2 as usize { return false }
+
+    // Phase 1: Cancel admit -> engine no longer ready, new requests return 503.
+    if !spool_engine_begin_shutdown(&engine, 200 as i64) { return false }
+    if engine.shutdown.phase != spool_shutdown_phase_cancel_admit() { return false }
+    if !engine.shutdown.admit_cancelled || !engine.tracker.closing { return false }
+    if spool_engine_ready(&engine) { return false }
+    if spool_engine_admit(&engine, &policy, 512 as u64, 201 as i64) != 503 { return false }
+
+    // Phase 2 (while in-flight tasks remain): drain_tasks returns false and Phase 3 refuses to run.
+    if spool_engine_drain_tasks(&engine) { return false }
+    if engine.shutdown.phase != spool_shutdown_phase_draining() { return false }
+    if spool_engine_finish_shutdown(&engine, 205 as i64) { return false }
+    if engine.http.enabled == false || engine.postgres.pooling_enabled == false { return false }
+
+    // Complete 1st task -> still not drained.
+    if !spool_engine_complete(&engine, 512 as u64, true) { return false }
+    if spool_engine_drain_tasks(&engine) { return false }
+
+    // Complete 2nd task -> Phase 2 drains, then Phase 3 marks DB/HTTP/MCP/Loop drained cleanly.
+    if !spool_engine_complete(&engine, 512 as u64, true) { return false }
+    if !spool_engine_drain_tasks(&engine) { return false }
+    if !engine.shutdown.tasks_drained || !spool_tracker_is_drained(&engine.tracker) { return false }
+    if !spool_engine_finish_shutdown(&engine, 300 as i64) { return false }
+
+    if !spool_engine_is_drained(&engine) { return false }
+    if engine.shutdown.phase != spool_shutdown_phase_resources_drained() { return false }
+    if !engine.shutdown.db_drained || !engine.shutdown.http_drained || !engine.shutdown.mcp_drained || !engine.shutdown.loop_stopped { return false }
+    if engine.http.enabled || engine.postgres.pooling_enabled || engine.mcp.enabled || !engine.loop.stopped { return false }
+    return engine.resources.memory_used_bytes == 0 as u64 && engine.workers.active == 0 as usize
+}
+
+function check_swarm_partitioning(): bool {
+    let invalid: SwarmWorkRange
+    if spool_swarm_partition_range(&invalid, 10 as usize, 0 as usize, 0 as usize, 1 as usize) { return false }
+    if spool_swarm_partition_range(&invalid, 10 as usize, 3 as usize, 3 as usize, 1 as usize) { return false }
+    if spool_swarm_partition_range(&invalid, 10 as usize, 0 as usize, 3 as usize, 0 as usize) { return false }
+
+    let empty_r: SwarmWorkRange
+    if !spool_swarm_partition_range(&empty_r, 0 as usize, 0 as usize, 4 as usize, 2 as usize) { return false }
+    if spool_swarm_range_len(&empty_r) != 0 as usize || !spool_swarm_range_bounds_ok(&empty_r, 0 as usize) { return false }
+
+    let r0: SwarmWorkRange
+    let r1: SwarmWorkRange
+    let r2: SwarmWorkRange
+    if !spool_swarm_partition_range(&r0, 10 as usize, 0 as usize, 3 as usize, 2 as usize) { return false }
+    if !spool_swarm_partition_range(&r1, 10 as usize, 1 as usize, 3 as usize, 2 as usize) { return false }
+    if !spool_swarm_partition_range(&r2, 10 as usize, 2 as usize, 3 as usize, 2 as usize) { return false }
+
+    if r0.begin != 0 as usize || r0.end != 4 as usize { return false }
+    if r1.begin != 4 as usize || r1.end != 8 as usize { return false }
+    if r2.begin != 8 as usize || r2.end != 10 as usize { return false }
+    if !spool_swarm_ranges_disjoint(&r0, &r1) || !spool_swarm_ranges_disjoint(&r1, &r2) || !spool_swarm_ranges_disjoint(&r0, &r2) { return false }
+    if !spool_swarm_range_bounds_ok(&r2, 10 as usize) || spool_swarm_range_bounds_ok(&r2, 9 as usize) { return false }
+    if !spool_swarm_range_contains(&r1, 4 as usize) || spool_swarm_range_contains(&r1, 8 as usize) { return false }
+
+    let data: [u64; 10] = [1 as u64, 2 as u64, 3 as u64, 4 as u64, 5 as u64, 6 as u64, 7 as u64, 8 as u64, 9 as u64, 10 as u64]
+    let v0: u64 = 0 as u64
+    let v1: u64 = 0 as u64
+    let v2: u64 = 0 as u64
+    if !spool_swarm_read_u64(slice(data), &r0, 0 as usize, &v0) || v0 != 1 as u64 { return false }
+    if !spool_swarm_read_u64(slice(data), &r1, 0 as usize, &v1) || v1 != 5 as u64 { return false }
+    if !spool_swarm_read_u64(slice(data), &r2, 1 as usize, &v2) || v2 != 10 as u64 { return false }
+    // Out-of-range offset inside shard must fail closed.
+    if spool_swarm_read_u64(slice(data), &r2, 2 as usize, &v2) { return false }
+    if spool_swarm_write_u64(slice(data), &r2, 2 as usize, 99 as u64) { return false }
+
+    if !spool_swarm_write_u64(slice(data), &r1, 1 as usize, 60 as u64) { return false }
+    let sum0: u64 = 0 as u64
+    let sum1: u64 = 0 as u64
+    let sum2: u64 = 0 as u64
+    if !spool_swarm_sum_u64(slice(data), &r0, &sum0) || sum0 != 10 as u64 { return false }
+    if !spool_swarm_sum_u64(slice(data), &r1, &sum1) || sum1 != 80 as u64 { return false }
+    if !spool_swarm_sum_u64(slice(data), &r2, &sum2) || sum2 != 19 as u64 { return false }
+
+    // Engine-level Swarm batch orchestration + shutdown rejection (503).
+    let engine: SpoolEngine
+    if !spool_engine_init(&engine, 4 as usize, 100000 as u64) { return false }
+    let b0: SwarmWorkRange
+    let b1: SwarmWorkRange
+    if spool_engine_partition_swarm_batch(&engine, &b0, 10 as usize, 0 as usize, 2 as usize, 2 as usize, 64 as u64) != 200 { return false }
+    if spool_engine_partition_swarm_batch(&engine, &b1, 10 as usize, 1 as usize, 2 as usize, 2 as usize, 64 as u64) != 200 { return false }
+    if engine.tracker.active != 2 as usize || engine.resources.memory_used_bytes != 640 as u64 { return false }
+    if !spool_engine_complete_swarm_batch(&engine, &b0, 64 as u64, true) { return false }
+    if !spool_engine_complete_swarm_batch(&engine, &b1, 64 as u64, true) { return false }
+    if spool_engine_shutdown_step(&engine, 400 as i64) != spool_shutdown_phase_resources_drained() { return false }
+    if spool_engine_partition_swarm_batch(&engine, &b0, 10 as usize, 0 as usize, 2 as usize, 2 as usize, 64 as u64) != 503 { return false }
+    return spool_engine_is_drained(&engine) && engine.resources.memory_used_bytes == 0 as u64
+}
+
+if check_workflow() && check_durability() && check_security_and_metering() && check_limits() && check_task_tracker_and_backpressure() && check_three_phase_shutdown() && check_swarm_partitioning() {
     print("SPOOL_UNIT_PASS")
 } else {
     print("SPOOL_UNIT_FAIL")
 }
+
