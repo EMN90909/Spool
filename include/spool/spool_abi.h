@@ -54,6 +54,31 @@ typedef struct spool_host_adapter {
     spool_host_limits limits;
 } spool_host_adapter;
 
+/*
+ * Fenced adapter ABI. Version 1 intentionally remains available for simple
+ * hosts, but durable adapters should use this boundary so a lease generation
+ * cannot be lost between claim, effect reservation and commit.
+ */
+#define SPOOL_DURABLE_ABI_VERSION 1u
+typedef int (*spool_reserve_effect_fenced_fn)(void *user_data, const spool_workflow_key *key,
+                                              uint64_t lease_token, uint64_t lease_generation);
+typedef int (*spool_commit_effect_fenced_fn)(void *user_data, const spool_workflow_key *key,
+                                             uint64_t lease_token, uint64_t lease_generation,
+                                             uint64_t sequence);
+typedef int (*spool_release_effect_fenced_fn)(void *user_data, const spool_workflow_key *key,
+                                              uint64_t lease_token, uint64_t lease_generation);
+
+typedef struct spool_durable_host_adapter {
+    uint32_t abi_version;
+    void *user_data;
+    spool_clock_now_ms_fn clock_now_ms;
+    spool_reserve_effect_fenced_fn reserve_effect;
+    spool_commit_effect_fenced_fn commit_effect;
+    spool_release_effect_fenced_fn release_effect;
+    spool_audit_event_fn audit_event;
+    spool_host_limits limits;
+} spool_durable_host_adapter;
+
 static inline int spool_workflow_key_valid(const spool_workflow_key *key) {
     return key != NULL && key->tenant_id != 0u && key->workflow_id != 0u && key->effect_key != 0u;
 }
@@ -62,6 +87,17 @@ static inline int spool_host_adapter_valid(const spool_host_adapter *adapter) {
     return adapter != NULL && adapter->abi_version == SPOOL_ABI_VERSION &&
            adapter->clock_now_ms != NULL && adapter->append_commit != NULL &&
            adapter->reserve_effect != NULL && adapter->release_effect != NULL &&
+           adapter->audit_event != NULL && adapter->limits.max_request_bytes != 0u &&
+           adapter->limits.max_result_bytes >= adapter->limits.max_request_bytes &&
+           adapter->limits.request_timeout_ms != 0u &&
+           adapter->limits.lease_timeout_ms >= adapter->limits.request_timeout_ms &&
+           adapter->limits.max_concurrent_io != 0u;
+}
+
+static inline int spool_durable_host_adapter_valid(const spool_durable_host_adapter *adapter) {
+    return adapter != NULL && adapter->abi_version == SPOOL_DURABLE_ABI_VERSION &&
+           adapter->clock_now_ms != NULL && adapter->reserve_effect != NULL &&
+           adapter->commit_effect != NULL && adapter->release_effect != NULL &&
            adapter->audit_event != NULL && adapter->limits.max_request_bytes != 0u &&
            adapter->limits.max_result_bytes >= adapter->limits.max_request_bytes &&
            adapter->limits.request_timeout_ms != 0u &&
