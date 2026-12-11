@@ -35,6 +35,8 @@ jobs:
           for source in src/spool.noqeri src/spool/*.noqeri tests/spool_test.noqeri benchmarks/scale.noqeri; do
             ./noqeri/build/noqeri check "$source"
           done
+      - name: Compile stable C host adapter ABI
+        run: cc -std=c11 -Wall -Wextra -Werror -Iinclude tests/spool_abi_compile.c -o /tmp/spool-abi-compile && /tmp/spool-abi-compile
       - name: Run state-machine test
         run: ./noqeri/build/noqeri run tests/spool_test.noqeri
       - name: Build and run state-machine test (LLVM AOT -O3 --thinlto)
@@ -42,6 +44,11 @@ jobs:
           set -euo pipefail
           ./noqeri/build/noqeri build-exe tests/spool_test.noqeri --backend=llvm -O3 --thinlto
           ./build/spool_test
+      - name: Build and run state-machine test through portable C
+        run: |
+          set -euo pipefail
+          ./noqeri/build/noqeri build-exe tests/spool_test.noqeri build/spool_test_c --backend=c -O2
+          ./build/spool_test_c
 
   scale-and-memory:
     name: Capacity, concurrency and RSS targets
@@ -173,8 +180,8 @@ jobs:
           path: Rill
       - uses: actions/checkout@v4
         with:
-          repository: EMN90909/Tern
-          path: Tern
+          repository: EMN90909/tern
+          path: tern
       - name: Install build dependencies
         run: sudo apt-get update && sudo apt-get install -y cmake ninja-build clang lld
       - name: Build Noqeri compiler
