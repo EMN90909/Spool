@@ -1,0 +1,29 @@
+name: Spool REV Integration
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/spool/rev_journal.noqeri'
+      - 'src/spool.noqeri'
+      - 'tests/spool_rev_test.noqeri'
+      - '.github/workflows/rev.yml'
+  workflow_dispatch:
+
+jobs:
+  spool-rev:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: Spool
+      - uses: actions/checkout@v4
+        with:
+          repository: EMN90909/Noqeri
+          path: Noqeri
+      - name: Build Noqeri compiler
+        run: cmake -S Noqeri -B Noqeri/build -DBUILD_TESTING=OFF && cmake --build Noqeri/build --target noqeri -j4
+      - name: Check and run Spool REV test
+        run: |
+          ./Noqeri/build/noqeri check Spool/tests/spool_rev_test.noqeri
+          ./Noqeri/build/noqeri run Spool/tests/spool_rev_test.noqeri
