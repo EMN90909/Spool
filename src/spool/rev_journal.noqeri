@@ -8,6 +8,10 @@ record RevCheckpoint {
     input_hash: u64
     result_hash: u64
     scheduler_tick_ms: i64
+    retry_attempt: u32
+    worker_id: u32
+    lease_ms: i64
+    timeout_ms: i64
     committed: bool
 }
 
