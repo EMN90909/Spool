@@ -23,7 +23,9 @@ jobs:
           path: Noqeri
       - name: Build Noqeri compiler
         run: cmake -S Noqeri -B Noqeri/build -DBUILD_TESTING=OFF && cmake --build Noqeri/build --target noqeri -j4
-      - name: Check and run Spool REV test
+      - name: Check and run Spool REV tests
         run: |
           ./Noqeri/build/noqeri check Spool/tests/spool_rev_test.noqeri
           ./Noqeri/build/noqeri run Spool/tests/spool_rev_test.noqeri
+          ./Noqeri/build/noqeri check Spool/tests/spool_crash_recovery_stress.noqeri
+          ./Noqeri/build/noqeri run Spool/tests/spool_crash_recovery_stress.noqeri

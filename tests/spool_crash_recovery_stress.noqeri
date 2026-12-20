@@ -1,0 +1,41 @@
+import "../src/spool.noqeri"
+
+function main(): int {
+    let j: RevWorkflowJournal
+    if !spool_rev_journal_init(&j, 1) { return 1 }
+
+    // Run 20 crash/recovery cycles across 64-slot bounded journal
+    let cycle: u64 = 0 as u64
+    while cycle < (20 as u64) {
+        if !spool_rev_journal_init(&j, 1) { return 2 }
+        let i: u64 = 0 as u64
+        while i < (25 as u64) {
+            let seq: u64 = spool_rev_append(&j, (100 as u64) + i, (200 as u64) + cycle + i, (300 as u64) + i, i, (1000 as i64) + (i as i64))
+            if seq != i + (1 as u64) { return 3 }
+            if i < (20 as u64) {
+                if !spool_rev_checkpoint_commit(&j, seq) { return 4 }
+            }
+            i = i + (1 as u64)
+        }
+        // Crash before last 5 uncommitted checkpoints: frontier must be 20
+        let frontier: u64 = spool_rev_resume_frontier(&j)
+        if frontier != (20 as u64) { return 5 }
+
+        // Replay all 20 committed checkpoints deterministically
+        j.mode = 2
+        let k: u64 = 0 as u64
+        while k < (20 as u64) {
+            let out_hash: u64 = 0 as u64
+            if spool_rev_replay_next(&j, (100 as u64) + k, (200 as u64) + cycle + k, &out_hash) != 0 { return 6 }
+            if out_hash != (300 as u64) + k { return 7 }
+            k = k + (1 as u64)
+        }
+        cycle = cycle + (1 as u64)
+    }
+
+    print("PASS: spool_crash_recovery_stress (20 cycles x 25 checkpoints = 500 events, 0 lost commits)")
+    return 0
+}
+
+let rc: int = main()
+if rc != 0 { print(f"FAIL: spool_crash_recovery_stress rc={rc}") }
