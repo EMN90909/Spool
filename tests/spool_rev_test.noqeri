@@ -1,0 +1,38 @@
+import "../src/spool.noqeri"
+
+function main(): int {
+    let j: RevWorkflowJournal
+    if !spool_rev_journal_init(&j, 1) { return 1 }
+
+    let s1: u64 = spool_rev_append(&j, 1001 as u64, 5001 as u64, 9001 as u64, 0 as u64, 100 as i64)
+    let s2: u64 = spool_rev_append(&j, 1002 as u64, 5002 as u64, 9002 as u64, s1, 150 as i64)
+    let s3: u64 = spool_rev_append(&j, 1003 as u64, 5003 as u64, 9003 as u64, s2, 200 as i64)
+    if s1 != (1 as u64) || s2 != (2 as u64) || s3 != (3 as u64) { return 2 }
+
+    if !spool_rev_checkpoint_commit(&j, s1) { return 3 }
+    if !spool_rev_checkpoint_commit(&j, s2) { return 4 }
+
+    // Simulate crash before s3 commits: resume frontier must be 2
+    let frontier: u64 = spool_rev_resume_frontier(&j)
+    if frontier != (2 as u64) { return 5 }
+
+    // Switch to replay mode and verify deterministic replay
+    j.mode = 2
+    let out1: u64 = 0 as u64
+    let out2: u64 = 0 as u64
+    if spool_rev_replay_next(&j, 1001 as u64, 5001 as u64, &out1) != 0 { return 6 }
+    if out1 != (9001 as u64) { return 7 }
+    if spool_rev_replay_next(&j, 1002 as u64, 5002 as u64, &out2) != 0 { return 8 }
+    if out2 != (9002 as u64) { return 9 }
+
+    // Divergence check on mismatched input hash
+    let out3: u64 = 0 as u64
+    if spool_rev_replay_next(&j, 1003 as u64, 9999 as u64, &out3) == 0 { return 10 }
+    if !j.diverged || j.diverged_sequence != (3 as u64) { return 11 }
+
+    print("PASS: spool_rev_test (record, commit, crash recovery frontier, replay, divergence)")
+    return 0
+}
+
+let rc: int = main()
+if rc != 0 { print(f"FAIL: spool_rev_test rc={rc}") }

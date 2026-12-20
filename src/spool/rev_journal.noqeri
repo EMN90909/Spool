@@ -1,0 +1,111 @@
+module spool.rev_journal
+
+// REV modes: 0=live, 1=record, 2=replay, 3=verify
+record RevCheckpoint {
+    sequence: u64
+    parent_sequence: u64
+    effect_hash: u64
+    input_hash: u64
+    result_hash: u64
+    scheduler_tick_ms: i64
+    committed: bool
+}
+
+record RevWorkflowJournal {
+    mode: int
+    count: usize
+    replay_cursor: usize
+    frontier_sequence: u64
+    diverged: bool
+    diverged_sequence: u64
+    checkpoints: [RevCheckpoint; 64]
+}
+
+export function spool_rev_journal_init(j: *RevWorkflowJournal, mode: int): bool {
+    if j == null { return false }
+    if mode < 0 || mode > 3 { return false }
+    j.mode = mode
+    j.count = 0 as usize
+    j.replay_cursor = 0 as usize
+    j.frontier_sequence = 0 as u64
+    j.diverged = false
+    j.diverged_sequence = 0 as u64
+    return true
+}
+
+export function spool_rev_append(
+    j: *RevWorkflowJournal,
+    effect_hash: u64,
+    input_hash: u64,
+    result_hash: u64,
+    parent_sequence: u64,
+    tick_ms: i64
+): u64 {
+    if j == null || j.count >= (64 as usize) { return 0 as u64 }
+    let idx: usize = j.count
+    let seq: u64 = (idx as u64) + (1 as u64)
+    j.checkpoints[idx].sequence = seq
+    j.checkpoints[idx].parent_sequence = parent_sequence
+    j.checkpoints[idx].effect_hash = effect_hash
+    j.checkpoints[idx].input_hash = input_hash
+    j.checkpoints[idx].result_hash = result_hash
+    j.checkpoints[idx].scheduler_tick_ms = tick_ms
+    j.checkpoints[idx].committed = false
+    j.count = j.count + (1 as usize)
+    return seq
+}
+
+export function spool_rev_checkpoint_commit(j: *RevWorkflowJournal, seq: u64): bool {
+    if j == null || seq == (0 as u64) { return false }
+    let idx: usize = (seq - (1 as u64)) as usize
+    if idx >= j.count { return false }
+    j.checkpoints[idx].committed = true
+    if seq > j.frontier_sequence {
+        j.frontier_sequence = seq
+    }
+    return true
+}
+
+export function spool_rev_resume_frontier(j: *RevWorkflowJournal): u64 {
+    if j == null { return 0 as u64 }
+    // Crash recovery: reset replay cursor to the last committed frontier without losing committed events
+    let last_committed: u64 = 0 as u64
+    let i: usize = 0 as usize
+    while i < j.count {
+        if j.checkpoints[i].committed {
+            last_committed = j.checkpoints[i].sequence
+        } else {
+            break
+        }
+        i = i + (1 as usize)
+    }
+    j.frontier_sequence = last_committed
+    j.replay_cursor = 0 as usize
+    j.diverged = false
+    j.diverged_sequence = 0 as u64
+    return last_committed
+}
+
+export function spool_rev_replay_next(
+    j: *RevWorkflowJournal,
+    effect_hash: u64,
+    input_hash: u64,
+    out_result_hash: *u64
+): int {
+    if j == null || out_result_hash == null { return -1 }
+    if j.mode != 2 && j.mode != 3 { return -1 }
+    if j.replay_cursor >= j.count {
+        j.diverged = true
+        j.diverged_sequence = (j.replay_cursor as u64) + (1 as u64)
+        return -1
+    }
+    let idx: usize = j.replay_cursor
+    if j.checkpoints[idx].effect_hash != effect_hash || j.checkpoints[idx].input_hash != input_hash {
+        j.diverged = true
+        j.diverged_sequence = j.checkpoints[idx].sequence
+        return -1
+    }
+    *out_result_hash = j.checkpoints[idx].result_hash
+    j.replay_cursor = j.replay_cursor + (1 as usize)
+    return 0
+}

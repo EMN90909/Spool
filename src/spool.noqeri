@@ -11,6 +11,7 @@ import "./spool/event_loop.noqeri"
 import "./spool/resources.noqeri"
 import "./spool/rill_bridge.noqeri"
 import "./spool/production.noqeri"
+import "./spool/rev_journal.noqeri"
 
 record SpoolEngine {
     scheduler: Scheduler
